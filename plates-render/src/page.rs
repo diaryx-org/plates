@@ -108,16 +108,37 @@ pub fn title_to_anchor(title: &str) -> String {
 /// The link and the disclosure are separate targets: the `<a>` is the
 /// summary's content, so activating it navigates, and the rest of the summary
 /// — the chevron the stylesheet draws — toggles.
+///
+/// ## Past [`NAV_INLINE_LIMIT`], only the open path
+///
+/// The whole tree is in every page, so a site's sidebar costs its page count
+/// times its page count. A library of scripture — a volume, its books, a
+/// chapter a page, a topical guide of thousands — is a sidebar of thousands of
+/// links on each of thousands of pages, and an encrypted site seals and sends
+/// every copy. So a tree larger than the limit keeps the disclosures this page
+/// opens — the current page's ancestors and its own node — and writes every
+/// closed one as its plain link, classed `nav-folded`: the branch is one
+/// navigation away, where it is open. The top of the tree and every sibling
+/// on the path stay listed, so the sidebar still says where the page is and
+/// what is beside it, still with scripting off.
 pub fn render_site_nav(nav: &SiteNavigation, site_title: &str, root_prefix: &str) -> String {
     if nav.tree.is_empty() {
         return String::new();
     }
 
-    fn render_nodes(nodes: &[SiteNavNode], prefix: &str) -> String {
+    fn count(nodes: &[SiteNavNode]) -> usize {
+        nodes.iter().map(|n| 1 + count(&n.children)).sum()
+    }
+
+    fn render_nodes(nodes: &[SiteNavNode], prefix: &str, whole: bool) -> String {
         let mut html = String::from("<ul class=\"nav-list\">");
         for node in nodes {
+            let opened = node.is_current || node.is_ancestor_of_current;
+            let folded = !node.children.is_empty() && !whole && !opened;
             let mut classes = Vec::new();
-            if !node.children.is_empty() {
+            if folded {
+                classes.push("nav-folded");
+            } else if !node.children.is_empty() {
                 classes.push("nav-section");
             }
             if node.is_current {
@@ -156,17 +177,13 @@ pub fn render_site_nav(nav: &SiteNavigation, site_title: &str, root_prefix: &str
                 title = html_escape(&node.title),
             );
 
-            if node.children.is_empty() {
+            if node.children.is_empty() || folded {
                 html.push_str(&format!("<li{class_attr}>{link}</li>"));
             } else {
-                let open = if node.is_current || node.is_ancestor_of_current {
-                    " open"
-                } else {
-                    ""
-                };
+                let open = if opened { " open" } else { "" };
                 html.push_str(&format!(
                     "<li{class_attr}><details{open}><summary>{link}</summary>{children}</details></li>",
-                    children = render_nodes(&node.children, prefix),
+                    children = render_nodes(&node.children, prefix, whole),
                 ));
             }
         }
@@ -195,7 +212,10 @@ pub fn render_site_nav(nav: &SiteNavigation, site_title: &str, root_prefix: &str
     let nav_list = if top.is_empty() {
         String::new()
     } else {
-        format!("\n{}", render_nodes(top, root_prefix))
+        format!(
+            "\n{}",
+            render_nodes(top, root_prefix, count(top) <= NAV_INLINE_LIMIT)
+        )
     };
 
     // The drawer is a checkbox, not a button: `.nav-toggle-state:checked`
@@ -221,6 +241,11 @@ pub fn render_site_nav(nav: &SiteNavigation, site_title: &str, root_prefix: &str
 /// decides for itself (`site::dest_for`): the masthead links to it, and a
 /// tree rooted there is a tree whose root is the front page.
 const FRONT_PAGE_DEST: &str = "index.html";
+
+/// The most links a sidebar holds whole. Past it, [`render_site_nav`] writes
+/// only the path this page opens: a few hundred links is a sidebar, a few
+/// thousand on every page is the site again, once per page.
+pub const NAV_INLINE_LIMIT: usize = 1000;
 
 /// The pager: links to the page before and after `current` in the nav's
 /// reading order, or nothing for a page that has neither.
@@ -1248,6 +1273,47 @@ mod tests {
             tree: vec![root],
             breadcrumbs: vec![],
         }
+    }
+
+    /// [`rooted_nav`], with `extra` more chapters under `c.html` — closed on a
+    /// page under `b.html`.
+    fn rooted_nav_with(extra: usize) -> SiteNavigation {
+        let mut nav = rooted_nav();
+        let c = &mut nav.tree[0].children[2];
+        for i in 0..extra {
+            c.children.push(nav_node(&format!("c/{i}.html"), vec![]));
+        }
+        nav
+    }
+
+    /// A small tree is whole on every page: every closed branch is a
+    /// disclosure with its children inside.
+    #[test]
+    fn a_small_tree_is_whole() {
+        let html = render_site_nav(&rooted_nav_with(10), "My Site", "");
+        assert!(html.contains(r#"href="c/kid.html""#), "got {html}");
+        assert!(html.contains(r#"href="c/9.html""#), "got {html}");
+        assert!(!html.contains("nav-folded"), "got {html}");
+    }
+
+    /// Past the limit, a closed branch is its link alone — one navigation
+    /// from being open — while the path this page opens keeps its children,
+    /// and the top of the tree and the siblings on the path stay listed.
+    #[test]
+    fn a_large_tree_keeps_only_the_open_path() {
+        let html = render_site_nav(&rooted_nav_with(NAV_INLINE_LIMIT), "My Site", "");
+        assert!(
+            html.contains(r#"<li class="nav-folded"><a href="c.html" data-source="c.md">c</a></li>"#),
+            "the closed branch is its link: {html}"
+        );
+        assert!(!html.contains(r#"href="c/kid.html""#), "got {html}");
+        assert!(!html.contains(r#"href="c/0.html""#), "got {html}");
+        assert!(
+            html.contains(r#"<details open><summary><a href="b.html""#),
+            "the open path stays a disclosure: {html}"
+        );
+        assert!(html.contains(r#"href="b/leaf.html" aria-current="page""#), "got {html}");
+        assert!(html.contains(r#"href="a.html""#), "got {html}");
     }
 
     /// The front page is the masthead, not the first row: the list starts at
