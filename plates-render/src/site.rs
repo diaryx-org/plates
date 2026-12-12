@@ -290,6 +290,20 @@ pub struct SiteOptions {
     /// shell a page names, filled per page. `None` is a site whose templates
     /// name only the built-in slots. See [`ShellExtension`].
     pub shell_extension: Option<Arc<dyn ShellExtension>>,
+    /// The pages to draw, by [`SourceDoc::path`]. `None` draws every page.
+    ///
+    /// For a caller that kept the rest from an earlier render of the same
+    /// site and knows which pages it changed. Every page is still read, so
+    /// the ones drawn see the whole site in their nav, links and template
+    /// context. The others come back in [`SiteRender::pages`] in their usual
+    /// place with empty `html` and their bodies unrendered. A synthesized front
+    /// page is drawn only when this is `None`, since it has no source to name,
+    /// and no feed is written, since a feed holds every body.
+    ///
+    /// Drawing is most of a large site's render: each page's shell is filled
+    /// against the whole nav, so re-drawing a site of thousands of pages to
+    /// change one of them costs seconds.
+    pub draw: Option<HashSet<String>>,
 }
 
 impl Default for SiteOptions {
@@ -314,6 +328,7 @@ impl Default for SiteOptions {
             header: None,
             footer: None,
             shell_extension: None,
+            draw: None,
         }
     }
 }
@@ -544,6 +559,10 @@ fn render_bodies(
 ) {
     let order = reading_order(tree);
     for (i, s) in sources.iter().enumerate() {
+        if !drawn(opts, s) {
+            prepared.values.push(serde_json::Map::new());
+            continue;
+        }
         let page = &mut pages[i + offset];
         let (prev, next) = neighbours(&order, &page.dest_filename);
         let site = Drawable {
@@ -567,6 +586,13 @@ fn render_bodies(
         );
         prepared.values.push(values);
     }
+}
+
+/// Whether `opts` asks for `source`'s page to be drawn ([`SiteOptions::draw`]).
+fn drawn(opts: &SiteOptions, source: &SourceDoc) -> bool {
+    opts.draw
+        .as_ref()
+        .is_none_or(|draw| draw.contains(&source.path))
 }
 
 // ── The template context ────────────────────────────────────────────────────
@@ -1183,6 +1209,19 @@ pub fn render_site(sources: &[SourceDoc], opts: &SiteOptions) -> SiteRender {
 
     let mut out_pages = Vec::with_capacity(pages.len());
     for (i, p) in pages.iter().enumerate() {
+        let source = i
+            .checked_sub(usize::from(synthesized))
+            .map(|source_index| &sources[source_index]);
+        if !source.map_or(opts.draw.is_none(), |s| drawn(opts, s)) {
+            out_pages.push(RenderedPage {
+                dest_filename: p.dest_filename.clone(),
+                html: String::new(),
+                id: p.id.clone(),
+                styles: p.styles.clone(),
+                scripts: p.scripts.clone(),
+            });
+            continue;
+        }
         let nav = nav_for_page(&nav_tree, &p.dest_filename, &pages);
         // The site's header and footer, rendered *for this page*: against its
         // context, at its depth. A synthesized front page has no context of
@@ -1311,7 +1350,8 @@ pub fn render_site(sources: &[SourceDoc], opts: &SiteOptions) -> SiteRender {
                 page::generate_robots_txt(base_url, true).into_bytes(),
             ));
         }
-        if writes_feeds {
+        // Every body is in a feed, and a partial draw rendered only some.
+        if writes_feeds && opts.draw.is_none() {
             let root = pages.iter().find(|p| p.is_root);
             let desc = root.and_then(|r| r.description.as_deref()).unwrap_or("");
             let author = root.and_then(|r| r.author.as_deref()).unwrap_or("");
@@ -2421,6 +2461,48 @@ mod tests {
     fn date_grouping(by: &str) -> Expression {
         Expression::parse(&format!("{by}(first(date_of_document, created, updated))"))
             .expect("a date key")
+    }
+
+    #[test]
+    fn a_page_drawn_alone_is_the_page_drawn_with_the_site() {
+        let sources = vec![
+            src(
+                "index.md",
+                "---\ntitle: Home\ncontents:\n  - a.md\n  - b.md\n---\nWelcome.",
+                true,
+            ),
+            src(
+                "a.md",
+                "---\ntitle: A\npart_of: index.md\n---\n# A\n\nSee [B](b.md).\n\n::page{src=\"b.md\"}\n",
+                false,
+            ),
+            src(
+                "b.md",
+                "---\ntitle: B\npart_of: index.md\n---\nThe second page.",
+                false,
+            ),
+        ];
+        let opts = |draw: Option<HashSet<String>>| SiteOptions {
+            header: Some(FrameDoc {
+                path: "header.md".into(),
+                source: "The site's header.".into(),
+            }),
+            draw,
+            ..SiteOptions::default()
+        };
+        let whole = render_site(&sources, &opts(None));
+        let partial = render_site(&sources, &opts(Some(HashSet::from(["a.md".to_string()]))));
+        assert_eq!(partial.pages.len(), whole.pages.len());
+        for (p, w) in partial.pages.iter().zip(&whole.pages) {
+            assert_eq!(p.dest_filename, w.dest_filename);
+            if p.dest_filename == "a.html" {
+                assert_eq!(p.html, w.html);
+                assert!(p.html.contains("The second page."), "{}", p.html);
+                assert!(p.html.contains("site-header"), "{}", p.html);
+            } else {
+                assert!(p.html.is_empty(), "{} was drawn", p.dest_filename);
+            }
+        }
     }
 
     #[test]
