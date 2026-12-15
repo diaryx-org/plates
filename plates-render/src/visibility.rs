@@ -165,6 +165,22 @@ pub fn has_visibility_directives(body: &str) -> bool {
     body.contains(MARKER)
 }
 
+/// Whether [`MARKER`] appears anywhere in `body` other than as the start of a
+/// longer word.
+///
+/// A region is a directive *named* the marker or an element with it as a whole
+/// class, so a marker followed by another letter or digit can be neither. Only
+/// what follows is read: what may come before one (a quote, a dot, an escape)
+/// differs by grammar, and guessing it wrong would leave a region unfiltered.
+fn names_marker(body: &str) -> bool {
+    body.match_indices(MARKER).any(|(at, _)| {
+        !body
+            .as_bytes()
+            .get(at + MARKER.len())
+            .is_some_and(u8::is_ascii_alphanumeric)
+    })
+}
+
 /// A region twig found, reduced to what filtering needs.
 struct Region {
     /// The node's whole byte range.
@@ -218,6 +234,13 @@ pub fn filter_body(
     audience: Audience<'_>,
 ) -> Result<String, Error> {
     if !has_visibility_directives(body) {
+        return Ok(body.to_string());
+    }
+    // A body that says "visit" or "vision" and never the bare marker has no
+    // region to find, so it is not parsed to learn that. The text is still
+    // read for a marker misspelled (`:::visible`), as every body's is.
+    if !names_marker(body) {
+        residue_check(body, format)?;
         return Ok(body.to_string());
     }
 
@@ -387,9 +410,6 @@ fn attr_set_len(text: &str) -> Option<usize> {
 /// full. Refusing it costs a document that *says* `{.vis}` in prose a publish
 /// error, which is the side to be wrong on.
 fn residue_check(out: &str, format: ContentFormat) -> Result<(), Error> {
-    let code = code_spans(out, format);
-    let in_code = |at: usize| code.iter().any(|s| s.contains(&at));
-
     let directives = [":::vis", "::vis", ":vis["]
         .into_iter()
         .flat_map(|spelling| out.match_indices(spelling).map(|(at, _)| at));
@@ -397,8 +417,14 @@ fn residue_check(out: &str, format: ContentFormat) -> Result<(), Error> {
         .chain(class_attr_markers(out))
         .chain(class_set_markers(out))
         .collect();
+    // Nothing to excuse, so nothing to parse for: nearly every body.
+    if markers.is_empty() {
+        return Ok(());
+    }
     markers.sort_unstable();
 
+    let code = code_spans(out, format);
+    let in_code = |at: usize| code.iter().any(|s| s.contains(&at));
     if let Some(at) = markers.into_iter().find(|&at| !in_code(at)) {
         let end = out[at..]
             .char_indices()
@@ -502,6 +528,31 @@ mod tests {
 
     fn only<'a>(a: &'a [&'a str]) -> Audience<'a> {
         Audience::Only(a)
+    }
+
+    /// A word that only starts with the marker is prose, and leaves as it came;
+    /// a directive that only starts with it is a marker misspelled, and refuses.
+    #[test]
+    fn a_longer_word_is_not_the_marker() {
+        for format in [ContentFormat::Markdown, ContentFormat::Djot] {
+            let body = "A visit, a vision, an *invisible* one.\n";
+            assert_eq!(filter_body(body, format, only(&["public"])).unwrap(), body);
+        }
+        let err = filter_body(
+            ":::visible{.family}\nsecret\n:::\n",
+            ContentFormat::Markdown,
+            only(&["public"]),
+        )
+        .unwrap_err();
+        assert!(matches!(err, Error::Residue { .. }), "{err:?}");
+        // One real region among the longer words is still found.
+        let out = filter_body(
+            "A visit.\n\n:::vis{.family}\nsecret\n:::\n",
+            ContentFormat::Markdown,
+            only(&["public"]),
+        )
+        .unwrap();
+        assert!(!out.contains("secret"), "{out}");
     }
 
     #[test]

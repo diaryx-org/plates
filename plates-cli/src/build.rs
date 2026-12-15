@@ -498,6 +498,8 @@ fn assemble(
         &SiteOptions {
             audience: Some(audience.to_string()),
             published_files: Some(published_files),
+            // Every page: a build keeps nothing from the one before it.
+            draw: None,
             // What the archive calls this site. An authored front page still
             // wins — `render_site` only reaches for this when the site has
             // none — and the case it answers is the ordinary one under per-file

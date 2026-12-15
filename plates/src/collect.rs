@@ -26,6 +26,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use prov::link::BodyLink;
 use prov::prov_graph::manifest::{MANIFEST_KEY, Manifest};
 use prov::{IdIndex, Storage, Workspace};
 
@@ -842,254 +843,233 @@ async fn collect_documents_owning<FS: Storage + Clone, Id, Ix: IdIndex>(
         .map(|(path, id)| (id.as_str(), path.as_path()))
         .collect();
 
-    for (path, is_root) in docs {
-        let is_root = *is_root;
-        // Through the graph, not `read_document`: inside the read scope
-        // `collect_all` holds, this document was already read and parsed by the
-        // walk that decided it belongs here, and prov's memo remembers the
-        // *parsed* form. Reading it again by hand — which is what this used to
-        // do — bought a second `Document::parse` of every published document,
-        // and a third, fourth, … for every site after the first.
-        let parsed = ws
-            .graph()
-            .document(path)
-            .await
-            .map_err(|e| Error::Document {
-                path: path.clone(),
-                reason: e.to_string(),
-            })?;
+    let readers: Vec<&str> = std::iter::once(opts.audience)
+        .chain(opts.reach.iter().map(String::as_str))
+        .collect();
 
-        // An attachment sidecar is a node like any other — it has a title, a
-        // place in the tree, an audience of its own — and it publishes as one:
-        // a page the renderer fills with the payload (`plates_render::
-        // attachment`), listed by its parent, walked by the pager, and the
-        // payload itself shipped beside it as an attachment at the sibling
-        // path the sidecar declares. A sidecar reaches a plan by declaring the
-        // audience itself, or under a `*` audience; before this it was skipped
-        // outright, and its payload reached a site only by way of a body
-        // reference in some other page.
-        if parsed.is_attachment()
-            && let Some(content) = parsed.content_attr()
-        {
-            let mut refs = Vec::new();
-            push_canonical_ref(path, content, true, anchor, &page_paths, &mut refs);
-            for canonical in refs {
-                if !seen_attachments.insert(canonical.clone()) {
-                    continue;
-                }
-                if let Some(attachment) = weigh_attachment(ws, opts, &canonical, anchor).await {
-                    attachments.push(attachment);
-                }
-            }
-        }
+    // A stretch at a time, so the parsing is spread over every core while the
+    // bodies held at once stay bounded.
+    for stretch in docs.chunks(STRETCH) {
+        let gathered = gather(
+            ws,
+            stretch,
+            anchor,
+            opts,
+            &readers,
+            &page_paths,
+            &path_by_id,
+        )
+        .await;
+        for ((path, is_root), gathered) in stretch.iter().zip(gathered) {
+            let is_root = *is_root;
+            let (parsed, prose) = gathered?;
 
-        let rebased = rebase(path, anchor);
-        // The same destination rule `plates_render` renders by — the same
-        // *function*, so the two cannot drift — applied here because a caller
-        // needs the address before there is a render to read it off. That rule
-        // is the extension swap, plus a folder note (`page/page.md`) landing on
-        // its directory's `index.html`; `plates_render::output_filename` holds
-        // both and says why. A `serve_at:` claim is **not** rebased onto the
-        // site's anchor: it is written from the site's root already, which is
-        // the coordinate rebasing produces.
-        let dest_path = if is_root {
-            format!("{}index.html", opts.mount)
-        } else {
-            declared_dest(&parsed.meta).unwrap_or_else(|| {
-                format!(
-                    "{}{}",
-                    opts.mount,
-                    plates_render::output_filename(&rebased.to_string_lossy())
-                )
-            })
-        };
-
-        // A manifest node is the bulk form of a sidecar, and publishes on the
-        // same terms: a page the renderer fills with a listing of the covered
-        // files (`plates_render::manifest`), and every file the manifest names
-        // shipped at its own path. The rows travel in the collected copy —
-        // see [`inline_manifest`] — because the renderer reads no files.
-        //
-        // A front page that is a manifest node never reaches here; it is the
-        // site's covered directory, shipped by [`cover`].
-        let inlined = match parsed.manifest_attr() {
-            Some(_) => ws.manifest_of(path).await.map_err(|e| Error::Document {
-                path: path.clone(),
-                reason: e.to_string(),
-            })?,
-            None => None,
-        };
-        let inlined = match inlined {
-            // A held manifest's files are kept on another machine (prov's
-            // `held`): an archive too big to carry, which a reader asks its
-            // keeper for. None ships, and the copy lists none, so the page is
-            // not eighty thousand links to nothing.
-            //
-            // Its rows do travel, as one generated attachment beside the page
-            // (`<stem>.rows.json`), which a publisher seals with the rest of
-            // the site: a member's browser names a photograph to the keeper by
-            // them. See [`held_rows`].
-            Some((manifest_doc, manifest)) if manifest.held.is_some() => {
-                let rows_dest = rows_dest(&dest_path);
-                let (inlined, bytes) =
-                    inline_held(&manifest_doc, &manifest, anchor, opts.mount, &rows_dest);
-                let source = path.with_extension(ROWS_EXTENSION);
-                if seen_attachments.insert(source.to_string_lossy().into_owned()) {
-                    attachments.push(Attachment {
-                        dest_rel: rows_dest,
-                        source_path: source,
-                        hash: (opts.digest)(&bytes),
-                        len: bytes.len() as u64,
-                        bytes: Some(bytes),
-                        mime_type: "application/json".into(),
-                    });
-                }
-                Some(inlined)
-            }
-            Some((manifest_doc, manifest)) => {
-                for row in &manifest.files {
-                    let canonical = manifest
-                        .file_path(&manifest_doc, row)
-                        .to_string_lossy()
-                        .into_owned();
+            // An attachment sidecar is a node like any other — it has a title, a
+            // place in the tree, an audience of its own — and it publishes as one:
+            // a page the renderer fills with the payload (`plates_render::
+            // attachment`), listed by its parent, walked by the pager, and the
+            // payload itself shipped beside it as an attachment at the sibling
+            // path the sidecar declares. A sidecar reaches a plan by declaring the
+            // audience itself, or under a `*` audience; before this it was skipped
+            // outright, and its payload reached a site only by way of a body
+            // reference in some other page.
+            if parsed.is_attachment()
+                && let Some(content) = parsed.content_attr()
+            {
+                let mut refs = Vec::new();
+                push_canonical_ref(path, content, true, anchor, &page_paths, &mut refs);
+                for canonical in refs {
                     if !seen_attachments.insert(canonical.clone()) {
                         continue;
                     }
-                    // Best-effort, as every attachment is: a row whose file has
-                    // vanished is drift for `prov manifest` to report, and the
-                    // listing leaves it out (`SiteOptions::published_files`).
                     if let Some(attachment) = weigh_attachment(ws, opts, &canonical, anchor).await {
                         attachments.push(attachment);
                     }
                 }
-                Some(inline_manifest(&manifest_doc, manifest, anchor, opts.mount))
             }
-            None => None,
-        };
-        // An album picks rows from a manifest by hash (prov's `picks_from`) and
-        // publishes as one: a held collection of its picks alone, or the
-        // picked files where they are here. Its source is not on the site,
-        // and needs not be: who reads an album is the album's audience, not
-        // its archive's, which is what an album is for. See [`inline_album`].
-        let album = match inlined {
-            Some(_) => None,
-            None => ws.album(path).await.map_err(|e| Error::Document {
-                path: path.clone(),
-                reason: e.to_string(),
-            })?,
-        };
-        let inlined = match album {
-            Some(view) => Some(
-                inline_album(
-                    ws,
-                    opts,
-                    path,
-                    &dest_path,
-                    view,
-                    anchor,
-                    &mut seen_attachments,
-                    &mut attachments,
-                )
-                .await,
-            ),
-            None => inlined,
-        };
 
-        // Which *parts* of this document leave. The plan already decided that
-        // the document does; this reads the same audience, and what it reads,
-        // against the regions inside it, in the document's own grammar.
-        //
-        // A failure here is fatal to the collection rather than skipped: the
-        // filter refuses only when it could not account for a region, and the
-        // body it could not account for is the one carrying somebody's private
-        // paragraph. Publishing the rest of the site without it would be the
-        // one outcome worse than not publishing.
-        let format =
-            prov::ContentFormat::from_extension(path).unwrap_or(prov::ContentFormat::Markdown);
-        let readers: Vec<&str> = std::iter::once(opts.audience)
-            .chain(opts.reach.iter().map(String::as_str))
-            .collect();
-        let filtered_body =
-            filter_body(&parsed.body, format, Audience::Only(&readers)).map_err(|reason| {
-                Error::Visibility {
+            let rebased = rebase(path, anchor);
+            // The same destination rule `plates_render` renders by — the same
+            // *function*, so the two cannot drift — applied here because a caller
+            // needs the address before there is a render to read it off. That rule
+            // is the extension swap, plus a folder note (`page/page.md`) landing on
+            // its directory's `index.html`; `plates_render::output_filename` holds
+            // both and says why. A `serve_at:` claim is **not** rebased onto the
+            // site's anchor: it is written from the site's root already, which is
+            // the coordinate rebasing produces.
+            let dest_path = if is_root {
+                format!("{}index.html", opts.mount)
+            } else {
+                declared_dest(&parsed.meta).unwrap_or_else(|| {
+                    format!(
+                        "{}{}",
+                        opts.mount,
+                        plates_render::output_filename(&rebased.to_string_lossy())
+                    )
+                })
+            };
+
+            // A manifest node is the bulk form of a sidecar, and publishes on the
+            // same terms: a page the renderer fills with a listing of the covered
+            // files (`plates_render::manifest`), and every file the manifest names
+            // shipped at its own path. The rows travel in the collected copy —
+            // see [`inline_manifest`] — because the renderer reads no files.
+            //
+            // A front page that is a manifest node never reaches here; it is the
+            // site's covered directory, shipped by [`cover`].
+            let inlined = match parsed.manifest_attr() {
+                Some(_) => ws.manifest_of(path).await.map_err(|e| Error::Document {
                     path: path.clone(),
-                    reason: reason.to_string(),
+                    reason: e.to_string(),
+                })?,
+                None => None,
+            };
+            let inlined = match inlined {
+                // A held manifest's files are kept on another machine (prov's
+                // `held`): an archive too big to carry, which a reader asks its
+                // keeper for. None ships, and the copy lists none, so the page is
+                // not eighty thousand links to nothing.
+                //
+                // Its rows do travel, as one generated attachment beside the page
+                // (`<stem>.rows.json`), which a publisher seals with the rest of
+                // the site: a member's browser names a photograph to the keeper by
+                // them. See [`held_rows`].
+                Some((manifest_doc, manifest)) if manifest.held.is_some() => {
+                    let rows_dest = rows_dest(&dest_path);
+                    let (inlined, bytes) =
+                        inline_held(&manifest_doc, &manifest, anchor, opts.mount, &rows_dest);
+                    let source = path.with_extension(ROWS_EXTENSION);
+                    if seen_attachments.insert(source.to_string_lossy().into_owned()) {
+                        attachments.push(Attachment {
+                            dest_rel: rows_dest,
+                            source_path: source,
+                            hash: (opts.digest)(&bytes),
+                            len: bytes.len() as u64,
+                            bytes: Some(bytes),
+                            mime_type: "application/json".into(),
+                        });
+                    }
+                    Some(inlined)
                 }
-            })?;
-        // A reference to an attachment card that means its bytes names the
-        // payload instead, so the scan below collects (or withholds) the file
-        // and the render draws it. Before the id rewrite, which would land it
-        // on the card's page.
-        let filtered_body =
-            retarget_cards(ws, path, &filtered_body, anchor, &page_paths, &path_by_id).await;
-        // Then say where each `id:` link lands, in the coordinates the render
-        // resolves links in. After the filter, so a link inside a region this
-        // audience does not see is never looked up; before the reference scan,
-        // which reads paths and would otherwise pass every id link over.
-        let filtered_body = rewrite_id_links(path, &filtered_body, opts.id_links);
+                Some((manifest_doc, manifest)) => {
+                    for row in &manifest.files {
+                        let canonical = manifest
+                            .file_path(&manifest_doc, row)
+                            .to_string_lossy()
+                            .into_owned();
+                        if !seen_attachments.insert(canonical.clone()) {
+                            continue;
+                        }
+                        // Best-effort, as every attachment is: a row whose file has
+                        // vanished is drift for `prov manifest` to report, and the
+                        // listing leaves it out (`SiteOptions::published_files`).
+                        if let Some(attachment) =
+                            weigh_attachment(ws, opts, &canonical, anchor).await
+                        {
+                            attachments.push(attachment);
+                        }
+                    }
+                    Some(inline_manifest(&manifest_doc, manifest, anchor, opts.mount))
+                }
+                None => None,
+            };
+            // An album picks rows from a manifest by hash (prov's `picks_from`) and
+            // publishes as one: a held collection of its picks alone, or the
+            // picked files where they are here. Its source is not on the site,
+            // and needs not be: who reads an album is the album's audience, not
+            // its archive's, which is what an album is for. See [`inline_album`].
+            let album = match inlined {
+                Some(_) => None,
+                None => ws.album(path).await.map_err(|e| Error::Document {
+                    path: path.clone(),
+                    reason: e.to_string(),
+                })?,
+            };
+            let inlined = match album {
+                Some(view) => Some(
+                    inline_album(
+                        ws,
+                        opts,
+                        path,
+                        &dest_path,
+                        view,
+                        anchor,
+                        &mut seen_attachments,
+                        &mut attachments,
+                    )
+                    .await,
+                ),
+                None => inlined,
+            };
 
-        // The registry id when present, else the document's own frontmatter
-        // `id` (authoritative under `id_storage: both`/`frontmatter`, or when an
-        // imported vault's registry is stale).
-        let id = opts.id_by_path.get(path).cloned().or_else(|| {
-            parsed
+            // Refused here rather than when it was filtered, so the first document
+            // to fail is the one reported.
+            let Prose {
+                body: filtered_body,
+                refs: body_refs,
+            } = prose?;
+
+            // The registry id when present, else the document's own frontmatter
+            // `id` (authoritative under `id_storage: both`/`frontmatter`, or when an
+            // imported vault's registry is stale).
+            let id = opts.id_by_path.get(path).cloned().or_else(|| {
+                parsed
+                    .meta
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .map(String::from)
+            });
+
+            // Strip the keys that must not travel — a collected source is
+            // routinely served publicly — and then let the caller add its own. The
+            // document on disk is never touched; this shapes the collected copy
+            // only. Re-fenced as YAML regardless of the source document's own
+            // carrier archetype, because that is the one carrier every consumer of a
+            // collected source can read.
+            let mut source_fm = parsed
                 .meta
-                .get("id")
-                .and_then(|v| v.as_str())
-                .map(String::from)
-        });
-
-        // Strip the keys that must not travel — a collected source is
-        // routinely served publicly — and then let the caller add its own. The
-        // document on disk is never touched; this shapes the collected copy
-        // only. Re-fenced as YAML regardless of the source document's own
-        // carrier archetype, because that is the one carrier every consumer of a
-        // collected source can read.
-        let mut source_fm = parsed
-            .meta
-            .as_mapping()
-            .cloned()
-            .unwrap_or_else(prov::meta::Mapping::new);
-        for key in opts.strip_keys {
-            source_fm.shift_remove(*key);
-        }
-        if own_page == Some(path.as_path()) {
-            for key in OWN_PAGE_SETTINGS {
+                .as_mapping()
+                .cloned()
+                .unwrap_or_else(prov::meta::Mapping::new);
+            for key in opts.strip_keys {
                 source_fm.shift_remove(*key);
             }
-        }
-        // In place, so a caller that stripped `manifest` keeps it stripped.
-        // An album has no `manifest` of its own, and takes one: its link to
-        // the archive, and the archive's digests, stay home.
-        let is_album = source_fm.contains_key(prov::prov_graph::album::PICKS_FROM_KEY);
-        if is_album {
-            source_fm.shift_remove(prov::prov_graph::album::PICKS_FROM_KEY);
-            source_fm.shift_remove(prov::prov_graph::album::PICKS_KEY);
-            if !opts.strip_keys.contains(&MANIFEST_KEY) {
-                source_fm.insert(MANIFEST_KEY.into(), prov::meta::Value::Null);
+            if own_page == Some(path.as_path()) {
+                for key in OWN_PAGE_SETTINGS {
+                    source_fm.shift_remove(*key);
+                }
             }
-        }
-        if let Some(inlined) = inlined
-            && let Some(slot) = source_fm.get_mut(MANIFEST_KEY)
-        {
-            *slot = inlined;
-        }
-        // A mounted collection's front page is the mount's `index.html`, and
-        // the render derives a page's destination from its source path and its
-        // own `serve_at:` — never from [`SourceFile::dest_path`], which is for a
-        // publisher's diff. Claiming the address in the collected frontmatter
-        // is what makes a local render, a server-side render of the uploaded
-        // source, and the diff all put the page in one place; a front page
-        // that already claims somewhere is left with its claim.
-        if is_root && !opts.mount.is_empty() && declared_dest(&parsed.meta).is_none() {
-            source_fm.insert(
-                "serve_at".into(),
-                prov::meta::Value::String(format!("/{}index.html", opts.mount)),
-            );
-        }
-        opts.stamp.stamp(path, id.as_deref(), &mut source_fm);
-        let source_markdown =
-            if source_fm.is_empty() {
+            // In place, so a caller that stripped `manifest` keeps it stripped.
+            // An album has no `manifest` of its own, and takes one: its link to
+            // the archive, and the archive's digests, stay home.
+            let is_album = source_fm.contains_key(prov::prov_graph::album::PICKS_FROM_KEY);
+            if is_album {
+                source_fm.shift_remove(prov::prov_graph::album::PICKS_FROM_KEY);
+                source_fm.shift_remove(prov::prov_graph::album::PICKS_KEY);
+                if !opts.strip_keys.contains(&MANIFEST_KEY) {
+                    source_fm.insert(MANIFEST_KEY.into(), prov::meta::Value::Null);
+                }
+            }
+            if let Some(inlined) = inlined
+                && let Some(slot) = source_fm.get_mut(MANIFEST_KEY)
+            {
+                *slot = inlined;
+            }
+            // A mounted collection's front page is the mount's `index.html`, and
+            // the render derives a page's destination from its source path and its
+            // own `serve_at:` — never from [`SourceFile::dest_path`], which is for a
+            // publisher's diff. Claiming the address in the collected frontmatter
+            // is what makes a local render, a server-side render of the uploaded
+            // source, and the diff all put the page in one place; a front page
+            // that already claims somewhere is left with its claim.
+            if is_root && !opts.mount.is_empty() && declared_dest(&parsed.meta).is_none() {
+                source_fm.insert(
+                    "serve_at".into(),
+                    prov::meta::Value::String(format!("/{}index.html", opts.mount)),
+                );
+            }
+            opts.stamp.stamp(path, id.as_deref(), &mut source_fm);
+            let source_markdown = if source_fm.is_empty() {
                 filtered_body.clone()
             } else {
                 let yaml = prov::meta::serialize_mapping(&source_fm, prov::MetaFormat::Yaml)
@@ -1100,96 +1080,97 @@ async fn collect_documents_owning<FS: Storage + Clone, Id, Ix: IdIndex>(
                 format!("---\n{yaml}---\n{filtered_body}")
             };
 
-        let source_rel_path = format!("{}{}", opts.mount, collected_source_path(path, anchor));
-        claim_dest(&mut claimed, &dest_path, path)?;
+            let source_rel_path = format!("{}{}", opts.mount, collected_source_path(path, anchor));
+            claim_dest(&mut claimed, &dest_path, path)?;
 
-        // Resolve attachment references: local file refs in the (filtered)
-        // body + the frontmatter `attachments` list, canonicalized against
-        // this document's path via `prov::link`, non-`.md`.
-        let mut refs: Vec<String> = Vec::new();
-        for raw in extract_local_file_refs(path, &filtered_body) {
-            push_canonical_ref(path, &raw, false, anchor, &page_paths, &mut refs);
-        }
-        // A frontmatter listing is a *statement of intent*: these bytes ship.
-        // So it overrides the grammar filter a body scan is subject to — see
-        // [`push_canonical_ref`] — which is what makes an `.html` island
-        // shippable as an asset at all.
-        if let Some(att) = parsed.meta.get("attachments") {
-            for raw in att.link_strings() {
-                push_canonical_ref(path, &raw, true, anchor, &page_paths, &mut refs);
-            }
-        }
-        // A page's own `styles:`/`scripts:` are files the site must serve, on
-        // exactly an attachment's terms: `plates_render` emits the tags and
-        // says so, and copying the file is the caller's — see
-        // `plates_render::site::RenderedPage::styles`.
-        // A page's `cover:` is a picture the page shows, as an embed is, and
-        // ships on an embed's terms: carried by the page, or withheld when its
-        // sidecar names who it is for and this site is not among them.
-        if let Some(cover) = parsed.meta.get("cover") {
-            for raw in cover.link_strings() {
+            // Resolve attachment references: local file refs in the (filtered)
+            // body + the frontmatter `attachments` list, canonicalized against
+            // this document's path via `prov::link`, non-`.md`.
+            let mut refs: Vec<String> = Vec::new();
+            for raw in body_refs {
                 push_canonical_ref(path, &raw, false, anchor, &page_paths, &mut refs);
             }
-        }
-        for key in ["styles", "scripts"] {
-            if let Some(listed) = parsed.meta.get(key) {
-                for raw in listed.link_strings() {
+            // A frontmatter listing is a *statement of intent*: these bytes ship.
+            // So it overrides the grammar filter a body scan is subject to — see
+            // [`push_canonical_ref`] — which is what makes an `.html` island
+            // shippable as an asset at all.
+            if let Some(att) = parsed.meta.get("attachments") {
+                for raw in att.link_strings() {
                     push_canonical_ref(path, &raw, true, anchor, &page_paths, &mut refs);
                 }
             }
-        }
+            // A page's own `styles:`/`scripts:` are files the site must serve, on
+            // exactly an attachment's terms: `plates_render` emits the tags and
+            // says so, and copying the file is the caller's — see
+            // `plates_render::site::RenderedPage::styles`.
+            // A page's `cover:` is a picture the page shows, as an embed is, and
+            // ships on an embed's terms: carried by the page, or withheld when its
+            // sidecar names who it is for and this site is not among them.
+            if let Some(cover) = parsed.meta.get("cover") {
+                for raw in cover.link_strings() {
+                    push_canonical_ref(path, &raw, false, anchor, &page_paths, &mut refs);
+                }
+            }
+            for key in ["styles", "scripts"] {
+                if let Some(listed) = parsed.meta.get(key) {
+                    for raw in listed.link_strings() {
+                        push_canonical_ref(path, &raw, true, anchor, &page_paths, &mut refs);
+                    }
+                }
+            }
 
-        for canonical in refs {
-            if !seen_attachments.insert(canonical.clone()) {
-                continue;
+            for canonical in refs {
+                if !seen_attachments.insert(canonical.clone()) {
+                    continue;
+                }
+                // A referenced file is a node when a sidecar describes it, and a
+                // node the plan did not admit is treated as a linked page the plan
+                // did not admit is: not published, and the reference to it marked
+                // rather than left to 404. Only a sidecar that *says* who the file
+                // is for is refused — one that declares nothing under the gate's
+                // field is carried by the page that embeds it, which is every
+                // attachment made before a sidecar could say.
+                if let Some(sidecar) = describing_sidecar(ws, Path::new(&canonical)).await
+                    && !page_paths.contains(sidecar.path.as_path())
+                    && sidecar.declares(opts.gate_field)
+                {
+                    withheld.push(rebased_dest(opts, &canonical, anchor));
+                    continue;
+                }
+                // A manifest node a page names — an album an `::album{src="…"}`
+                // draws in place, whose `src="…"` the attribute scan reads like any
+                // other — is a document, not a file to ship. Admitted, it is one of
+                // the site's pages and never reached this loop; held back, it is
+                // withheld like a page the plan did not admit, rather than shipped
+                // as the raw record of an album its reader may not see.
+                if is_manifest_node(ws, Path::new(&canonical)).await {
+                    withheld.push(rebased_dest(opts, &canonical, anchor));
+                    continue;
+                }
+                if let Some(attachment) = weigh_attachment(ws, opts, &canonical, anchor).await {
+                    attachments.push(attachment);
+                }
+                // Missing/unreadable attachment: skip. Best-effort on purpose — a
+                // broken reference should not fail a whole build. (A file the memo
+                // says is held elsewhere is not missing; `weigh` describes it.)
             }
-            // A referenced file is a node when a sidecar describes it, and a
-            // node the plan did not admit is treated as a linked page the plan
-            // did not admit is: not published, and the reference to it marked
-            // rather than left to 404. Only a sidecar that *says* who the file
-            // is for is refused — one that declares nothing under the gate's
-            // field is carried by the page that embeds it, which is every
-            // attachment made before a sidecar could say.
-            if let Some(sidecar) = describing_sidecar(ws, Path::new(&canonical)).await
-                && !page_paths.contains(sidecar.path.as_path())
-                && sidecar.declares(opts.gate_field)
-            {
-                withheld.push(rebased_dest(opts, &canonical, anchor));
-                continue;
-            }
-            // A manifest node a page names — an album an `::album{src="…"}`
-            // draws in place, whose `src="…"` the attribute scan reads like any
-            // other — is a document, not a file to ship. Admitted, it is one of
-            // the site's pages and never reached this loop; held back, it is
-            // withheld like a page the plan did not admit, rather than shipped
-            // as the raw record of an album its reader may not see.
-            if is_manifest_node(ws, Path::new(&canonical)).await {
-                withheld.push(rebased_dest(opts, &canonical, anchor));
-                continue;
-            }
-            if let Some(attachment) = weigh_attachment(ws, opts, &canonical, anchor).await {
-                attachments.push(attachment);
-            }
-            // Missing/unreadable attachment: skip. Best-effort on purpose — a
-            // broken reference should not fail a whole build. (A file the memo
-            // says is held elsewhere is not missing; `weigh` describes it.)
-        }
 
-        sources.push(SourceFile {
-            source_markdown,
-            source_rel_path,
-            dest_path,
-            id,
-            // A mounted collection's front page fronts the mount, not the site.
-            is_index: is_root && opts.mount.is_empty(),
-            inbound: site_inbound(
-                opts.backlinks.get(path).map_or(&[][..], Vec::as_slice),
-                &page_paths,
-                anchor,
-                opts.mount,
-            ),
-            outbound: relations.remove(path.as_path()).unwrap_or_default(),
-        });
+            sources.push(SourceFile {
+                source_markdown,
+                source_rel_path,
+                dest_path,
+                id,
+                // A mounted collection's front page fronts the mount, not the site.
+                is_index: is_root && opts.mount.is_empty(),
+                inbound: site_inbound(
+                    opts.backlinks.get(path).map_or(&[][..], Vec::as_slice),
+                    &page_paths,
+                    anchor,
+                    opts.mount,
+                ),
+                outbound: relations.remove(path.as_path()).unwrap_or_default(),
+            });
+        }
     }
 
     let outline = match opts.spanning_root {
@@ -1206,6 +1187,155 @@ async fn collect_documents_owning<FS: Storage + Clone, Id, Ix: IdIndex>(
         // directory; nothing collected here can supply one.
         verbatim_front_page: false,
     })
+}
+
+/// How many documents are gathered together; see [`gather`].
+const STRETCH: usize = 512;
+
+/// One document's body as this site publishes it, and what it refers to.
+struct Prose {
+    /// Filtered to the site's readers, its cards and `id:` links retargeted.
+    body: String,
+    /// The local files `body` names, as [`extract_local_file_refs`] finds them.
+    refs: Vec<String>,
+}
+
+/// Each of `docs` read, with its body as it leaves.
+///
+/// Everything here is a question of one document alone, which is why it can be
+/// asked of many at once, ahead of the loop that has to take them in order.
+/// The parsing is the cost, so each step hands the next the parse it made:
+/// a body is parsed once for its references, and again only when retargeting
+/// one changed it.
+///
+/// A document that fails is returned as its failure, in its place.
+async fn gather<FS: Storage + Clone, Id, Ix: IdIndex>(
+    ws: &Workspace<FS, Id, Ix>,
+    docs: &[(PathBuf, bool)],
+    anchor: &Path,
+    opts: &CollectOptions<'_>,
+    readers: &[&str],
+    pages: &HashSet<&Path>,
+    path_by_id: &HashMap<&str, &Path>,
+) -> Vec<Result<(prov::Document, Result<Prose>)>> {
+    // Through the graph, not `read_document`: inside the read scope
+    // `collect_all` holds, each document was already read and parsed by the
+    // walk that decided it belongs here, and prov's memo remembers the
+    // *parsed* form. Reading it again by hand — which is what this used to
+    // do — bought a second `Document::parse` of every published document,
+    // and a third, fourth, … for every site after the first.
+    let mut read = Vec::with_capacity(docs.len());
+    for (path, _) in docs {
+        read.push(
+            ws.graph()
+                .document(path)
+                .await
+                .map_err(|e| Error::Document {
+                    path: path.clone(),
+                    reason: e.to_string(),
+                }),
+        );
+    }
+
+    // Which *parts* of each document leave. The plan already decided that
+    // the document does; this reads the same audience, and what it reads,
+    // against the regions inside it, in the document's own grammar.
+    //
+    // A failure here is fatal to the collection rather than skipped: the
+    // filter refuses only when it could not account for a region, and the
+    // body it could not account for is the one carrying somebody's private
+    // paragraph. Publishing the rest of the site without it would be the
+    // one outcome worse than not publishing.
+    let bodies: Vec<(&Path, &str)> = docs
+        .iter()
+        .zip(&read)
+        .map(|((path, _), doc)| {
+            let body = doc.as_ref().map_or("", |doc| doc.body.as_str());
+            (path.as_path(), body)
+        })
+        .collect();
+    let filtered: Vec<Result<_>> = each(bodies, |(path, body)| {
+        let format =
+            prov::ContentFormat::from_extension(path).unwrap_or(prov::ContentFormat::Markdown);
+        let body = filter_body(body, format, Audience::Only(readers)).map_err(|reason| {
+            Error::Visibility {
+                path: path.to_path_buf(),
+                reason: reason.to_string(),
+            }
+        })?;
+        let scan = scan_references(path, &body);
+        Ok((path, body, scan))
+    });
+
+    let mut retargeted = Vec::with_capacity(filtered.len());
+    for one in filtered {
+        let (path, mut body, mut scan) = match one {
+            Ok(one) => one,
+            Err(e) => {
+                retargeted.push(Err(e));
+                continue;
+            }
+        };
+        // A reference to an attachment card that means its bytes names the
+        // payload instead, so the scan below collects (or withholds) the file
+        // and the render draws it. Before the id rewrite, which would land it
+        // on the card's page.
+        let links = scan.as_ref().map_or(&[][..], |scan| &scan.links);
+        if let Some(changed) =
+            retarget_cards(ws, path, &body, links, anchor, pages, path_by_id).await
+        {
+            scan = scan_references(path, &changed);
+            body = changed;
+        }
+        // Then say where each `id:` link lands, in the coordinates the render
+        // resolves links in. After the filter, so a link inside a region this
+        // audience does not see is never looked up; before the reference scan,
+        // which reads paths and would otherwise pass every id link over.
+        let links = scan.as_ref().map_or(&[][..], |scan| &scan.links);
+        let rewritten = rewrite_id_links(&body, links, opts.id_links);
+        retargeted.push(Ok(match rewritten {
+            Some(changed) => (path, changed, None),
+            None => (path, body, Some(scan)),
+        }));
+    }
+
+    let prose = each(retargeted, |one| {
+        let (path, body, scan) = one?;
+        let scan = scan.unwrap_or_else(|| scan_references(path, &body));
+        let refs = scan.map_or_else(Vec::new, |scan| extract_local_file_refs(&body, &scan));
+        Ok(Prose { body, refs })
+    });
+
+    read.into_iter()
+        .zip(prose)
+        .map(|(doc, prose)| doc.map(|doc| (doc, prose)))
+        .collect()
+}
+
+/// `work` done to each of `items`, the answers in their order: on every core
+/// where the `parallel` feature asks for it and there are threads to use.
+fn each<T: Send, R: Send>(items: Vec<T>, work: impl Fn(T) -> R + Sync + Send) -> Vec<R> {
+    #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
+    {
+        use rayon::prelude::*;
+        items.into_par_iter().map(work).collect()
+    }
+    #[cfg(not(all(feature = "parallel", not(target_family = "wasm"))))]
+    {
+        items.into_iter().map(work).collect()
+    }
+}
+
+/// The links and the code of `body`, or `None` for one that holds no reference
+/// of any kind this site reads, which is not parsed.
+///
+/// Every link is a `[[…]]` or a `[label](target)`, and everything
+/// [`extract_local_file_refs`] reads besides is a `(path)` or an attribute.
+fn scan_references(doc: &Path, body: &str) -> Option<prov::link::BodyScan> {
+    ["[[", "(", "src=\"", "href=\"", "srcset=\""]
+        .iter()
+        .any(|opening| body.contains(opening))
+        .then(|| prov::link::scan_body(doc, body))
 }
 
 /// Where a document's collected *source* publishes, in site coordinates:
@@ -1377,11 +1507,11 @@ pub(crate) fn outline_node(
 /// everything else byte-for-byte as it was.
 ///
 /// Right-to-left so each span stays valid as earlier ones are replaced, the
-/// same discipline prov's own rewrites keep. A body no link changes is returned
-/// as it came, so a site with no id links pays one scan and no copy.
-fn rewrite_id_links(doc: &Path, body: &str, links: &dyn IdLinks) -> String {
+/// same discipline prov's own rewrites keep. `found` is the links of `body`, and
+/// `None` a body no link changes.
+fn rewrite_id_links(body: &str, found: &[BodyLink], links: &dyn IdLinks) -> Option<String> {
     let mut out: Option<String> = None;
-    for bl in prov::link::scan_body_links(doc, body).into_iter().rev() {
+    for bl in found.iter().rev() {
         let landed = match bl.link.id_ref() {
             Some(prov::link::IdRef::Local(id)) => links.resolve(None, id.as_str()),
             Some(prov::link::IdRef::Foreign { workspace, id }) => {
@@ -1390,16 +1520,17 @@ fn rewrite_id_links(doc: &Path, body: &str, links: &dyn IdLinks) -> String {
             _ => None,
         };
         let Some(target) = landed else { continue };
-        let retargeted = bl.link.with_path(target).render();
+        let retargeted = bl.link.clone().with_path(target).render();
         out.get_or_insert_with(|| body.to_string())
             .replace_range(bl.span.clone(), &retargeted);
     }
-    out.unwrap_or_else(|| body.to_string())
+    out
 }
 
 /// Retarget every body reference to an attachment card that stands for the
 /// card's bytes to the payload itself, written relative to `doc` — locator
-/// kept, wrapper kept, as [`rewrite_id_links`] does.
+/// kept, wrapper kept, as [`rewrite_id_links`] does, and `None` when there is
+/// none.
 ///
 /// A card is the node, so an `id:` reference resolves to the sidecar
 /// (`photo.jpg.yaml`), and a path may name it directly. That is right for a
@@ -1415,12 +1546,13 @@ async fn retarget_cards<FS: Storage + Clone, Id, Ix: IdIndex>(
     ws: &Workspace<FS, Id, Ix>,
     doc: &Path,
     body: &str,
+    found: &[BodyLink],
     anchor: &Path,
     pages: &HashSet<&Path>,
     path_by_id: &HashMap<&str, &Path>,
-) -> String {
+) -> Option<String> {
     let mut out: Option<String> = None;
-    for bl in prov::link::scan_body_links(doc, body).into_iter().rev() {
+    for bl in found.iter().rev() {
         let card = match bl.link.id_ref() {
             Some(prov::link::IdRef::Local(id)) => {
                 path_by_id.get(id.as_str()).map(|p| p.to_path_buf())
@@ -1446,12 +1578,13 @@ async fn retarget_cards<FS: Storage + Clone, Id, Ix: IdIndex>(
         let from = doc.parent().unwrap_or(Path::new(""));
         let retargeted = bl
             .link
+            .clone()
             .with_path(prov::link::relative(from, &payload))
             .render();
         out.get_or_insert_with(|| body.to_string())
             .replace_range(bl.span.clone(), &retargeted);
     }
-    out.unwrap_or_else(|| body.to_string())
+    out
 }
 
 /// The destination a document's frontmatter `serve_at:` claims, or `None` when
@@ -1818,8 +1951,9 @@ fn is_raw_html_span(body: &str, span: &std::ops::Range<usize>) -> bool {
 /// Code-aware, which is the contract that matters: a `(img/a.png)` shown inside
 /// a fenced block or an inline code span is documentation, not a reference, and
 /// shipping the file it names was a bug. `twig` draws the line — through
-/// [`prov::link::scan_body_links`] for wikilinks and parsed markdown/djot links,
-/// and [`prov::code_spans`] for the two scans prov has no equivalent of.
+/// [`prov::link::scan_body`], whose links are the wikilinks and the parsed
+/// markdown/djot links, and whose code spans mask the two scans prov has no
+/// equivalent of.
 ///
 /// Those two stay lexical for reasons that are not going away. Twig calls
 /// `![alt](path)` an *Image*, not a Link, so the paren scan is what sees the
@@ -1830,16 +1964,16 @@ fn is_raw_html_span(body: &str, span: &std::ops::Range<usize>) -> bool {
 ///
 /// An HTML body has no code mask (twig reports no code nodes for it) and no
 /// parsed links, so it is scanned whole, exactly as before.
-fn extract_local_file_refs(doc: &Path, body: &str) -> Vec<String> {
+///
+/// `scan` is `body`'s links and code, from the one parse both are read off.
+fn extract_local_file_refs(body: &str, scan: &prov::link::BodyScan) -> Vec<String> {
     let mut paths = Vec::new();
-    let code = prov::ContentFormat::from_extension(doc)
-        .and_then(|format| prov::code_spans(body, format).ok())
-        .unwrap_or_default();
+    let code = &scan.code;
 
     // Markdown and Djot both spell a link target `(path)`; an image is only ever
     // spelled that way. Run per non-code run so a `(` in a fence can never pair
     // with a `)` in the prose after it.
-    for run in runs_outside(body, &code) {
+    for run in runs_outside(body, code) {
         let mut remaining = run;
         while let Some(paren_pos) = remaining.find('(') {
             remaining = &remaining[paren_pos + 1..];
@@ -1852,7 +1986,7 @@ fn extract_local_file_refs(doc: &Path, body: &str) -> Vec<String> {
         }
     }
 
-    for found in prov::link::scan_body_links(doc, body) {
+    for found in &scan.links {
         push_if_local(&mut paths, found.link.target.trim());
     }
 
@@ -1936,6 +2070,11 @@ pub fn mime_type_from_ext(path: &Path) -> String {
 mod tests {
     use super::*;
 
+    fn refs_of(doc: &str, body: &str) -> Vec<String> {
+        scan_references(Path::new(doc), body)
+            .map_or_else(Vec::new, |scan| extract_local_file_refs(body, &scan))
+    }
+
     #[test]
     fn sanitize_rel_path_swaps_ext_and_strips_unsafe() {
         assert_eq!(
@@ -1963,7 +2102,7 @@ mod tests {
     #[test]
     fn extract_refs_from_markdown_and_html() {
         let md = "![a](img/a.png) and <img src=\"b.jpg\"> and [doc](notes/x.md)";
-        let refs = extract_local_file_refs(Path::new("a.md"), md);
+        let refs = refs_of("a.md", md);
         assert!(refs.contains(&"img/a.png".to_string()));
         assert!(refs.contains(&"b.jpg".to_string()));
         assert!(refs.contains(&"notes/x.md".to_string())); // .md filtered later in caller
@@ -1978,7 +2117,7 @@ mod tests {
         let md = "```\n![x](img/fenced.png)\n<img src=\"fenced.jpg\">\n```\n\n\
                   Inline `(img/inline.png)` and `<img src=\"inline.jpg\">` too.\n\n\
                   ![real](img/real.png) beside <img src=\"real.jpg\">\n";
-        let refs = extract_local_file_refs(Path::new("a.md"), md);
+        let refs = refs_of("a.md", md);
         assert_eq!(refs, ["img/real.png", "real.jpg"], "got {refs:?}");
     }
 
@@ -1990,7 +2129,7 @@ mod tests {
         let dj = "```\n[x](img/fenced.png)\n<img src=\"fenced.jpg\">\n```\n\n\
                   `<img src=\"inline.jpg\">`{=html}\n\n\
                   ```=html\n<img src=\"block.jpg\">\n```\n\n[real](img/real.png)\n";
-        let refs = extract_local_file_refs(Path::new("a.dj"), dj);
+        let refs = refs_of("a.dj", dj);
         assert!(!refs.contains(&"img/fenced.png".to_string()), "{refs:?}");
         assert!(!refs.contains(&"fenced.jpg".to_string()), "{refs:?}");
         assert!(refs.contains(&"img/real.png".to_string()), "{refs:?}");
@@ -2004,7 +2143,7 @@ mod tests {
     fn an_html_body_is_still_scanned_whole() {
         let html = "<img src=\"a.png\"><a href=\"b.pdf\">x</a>\
                     <img srcset=\"c.png 1x, d.png 2x\">";
-        let refs = extract_local_file_refs(Path::new("a.html"), html);
+        let refs = refs_of("a.html", html);
         assert_eq!(refs, ["a.png", "b.pdf", "c.png", "d.png"], "got {refs:?}");
     }
 
@@ -2013,7 +2152,7 @@ mod tests {
     #[test]
     fn a_wikilinked_file_is_a_reference() {
         let md = "see ![[img/w.png]] and `[[img/coded.png]]`\n";
-        let refs = extract_local_file_refs(Path::new("a.md"), md);
+        let refs = refs_of("a.md", md);
         assert_eq!(refs, ["img/w.png"], "got {refs:?}");
     }
 

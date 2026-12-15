@@ -29,3 +29,14 @@ prov = { workspace = true }
 # caller's job.
 plates-render = { workspace = true }
 thiserror = { workspace = true }
+
+# Parsing a site's bodies on every core. Optional, behind `parallel`, and only
+# where there are threads to use: on wasm the feature is accepted and compiles
+# to the sequential path, as prov's of the same name does.
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+rayon = { version = "1", optional = true }
+
+[features]
+# Gathers a site on every core. Off by default: the consumer chooses whether
+# rayon's thread pool joins its process.
+parallel = ["dep:rayon", "prov/parallel"]

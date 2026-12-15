@@ -1303,7 +1303,9 @@ mod tests {
     fn a_large_tree_keeps_only_the_open_path() {
         let html = render_site_nav(&rooted_nav_with(NAV_INLINE_LIMIT), "My Site", "");
         assert!(
-            html.contains(r#"<li class="nav-folded"><a href="c.html" data-source="c.md">c</a></li>"#),
+            html.contains(
+                r#"<li class="nav-folded"><a href="c.html" data-source="c.md">c</a></li>"#
+            ),
             "the closed branch is its link: {html}"
         );
         assert!(!html.contains(r#"href="c/kid.html""#), "got {html}");
@@ -1312,7 +1314,10 @@ mod tests {
             html.contains(r#"<details open><summary><a href="b.html""#),
             "the open path stays a disclosure: {html}"
         );
-        assert!(html.contains(r#"href="b/leaf.html" aria-current="page""#), "got {html}");
+        assert!(
+            html.contains(r#"href="b/leaf.html" aria-current="page""#),
+            "got {html}"
+        );
         assert!(html.contains(r#"href="a.html""#), "got {html}");
     }
 

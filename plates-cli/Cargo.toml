@@ -31,7 +31,8 @@ doc = false
 # binary reads is defined here, in `config.rs`, and nowhere else.
 
 [dependencies]
-plates = { workspace = true }
+# `parallel`: this is a process of its own, so every core is its to use.
+plates = { workspace = true, features = ["parallel"] }
 # With `templating` and `syntax-highlighting`, unlike `plates` itself: running
 # the render pipeline is the caller's job, and this is the caller. Without the
 # first a body's template directives would be published as literal text; without
