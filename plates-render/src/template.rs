@@ -10,23 +10,21 @@
 //!
 //! # Why not a template engine
 //!
-//! This module used to run Handlebars over the body text. Two things were
-//! wrong with that, and both are the same thing:
+//! An engine such as Handlebars runs over the body's text, and two things are
+//! wrong with that, both of them the same thing:
 //!
-//! - **It was invisible to the AST.** `{{#each}}` is, to twig and to any editor
+//! - **It is invisible to the AST.** `{{#each}}` is, to twig and to any editor
 //!   over it, one undifferentiated paragraph. A format whose reason to exist is
 //!   that a template stays editable cannot spell its structure in text the
 //!   editor cannot see.
-//! - **It was blind to code.** `render_template` was handed the whole body, so
-//!   a `{{title}}` inside a fenced block was substituted — in a document
-//!   *explaining* the syntax, which is the only kind of document that writes
-//!   one. That is the disclosure bug [`crate::visibility`] was rewritten to
-//!   delete, arriving back through a second door.
+//! - **It is blind to code.** Handed the whole body, it substitutes a
+//!   `{{title}}` inside a fenced block — in a document *explaining* the syntax,
+//!   which is the only kind of document that writes one.
 //!
 //! A directive has neither problem, because it is a node: it does not exist
 //! inside a code span, and it is addressable by every operation twig has.
 //!
-//! # Why `{{ }}` survives in link destinations and directive attributes
+//! # Why `{{ }}` is read in link destinations and directive attributes
 //!
 //! Two positions in Markdown cannot hold a node. A link's destination is not
 //! inline-parsed — twig stores it as a byte run (`Link.destination`) and
@@ -39,14 +37,13 @@
 //! see it, since a generic directive renders as an element wearing its
 //! attributes (`:::article{class="cover tone-{{book.color}}"}`).
 //!
-//! `{{path}}` therefore survives **in those two positions and nowhere else**,
+//! `{{path}}` is therefore read **in those two positions and nowhere else**,
 //! and — this is the part that matters — it is resolved by reading
 //! `destination` or `attrs` off the AST node and locating the run in the part
-//! of the node's span that is *not* its content, never by scanning text. A
-//! `{{` in a code block is the contents of a `code_block`, not a `link`; one in
-//! a link's label or a directive's `[label]` is inside `content_span`, so the
-//! substitution cannot reach either. The escape hatch stays AST-driven, which
-//! was the point of the format.
+//! of the node's span that is *not* its content, never by scanning text. A `{{`
+//! in a code block is the contents of a `code_block`, not a `link`; one in a
+//! link's label or a directive's `[label]` is inside `content_span`, so the
+//! substitution cannot reach either. The escape hatch is AST-driven too.
 //!
 //! An attribute value holding braces has to be quoted — `class="…{{x}}…"` —
 //! because an unquoted `}` is the end of the attribute block. That is twig's
@@ -54,8 +51,8 @@
 //! value of `{{x`.
 //!
 //! A `{{ }}` written anywhere else is not a template. It publishes as itself
-//! and is reported as a warning, which is the migration this change asks for:
-//! loud and self-diagnosing, never a silent fallback.
+//! and is reported as a warning: loud and self-diagnosing, never a silent
+//! fallback.
 //!
 //! # Markdown only
 //!
@@ -525,8 +522,7 @@ fn repeat(
     Ok(out)
 }
 
-/// Terminate a block-level replacement with the newline its fence used to
-/// supply.
+/// Terminate a block-level replacement with the newline its fence supplied.
 ///
 /// A container's interior stops at the last character *before* its closing
 /// fence, so two repetitions of `- :val[e.title]` spliced back to back become
@@ -683,12 +679,12 @@ fn brace_run(source: &str, node: &twig::FlatNode) -> Option<(usize, usize, Strin
 
 /// Report a `{{ }}` left standing outside a destination or an attribute.
 ///
-/// This is the migration off the Handlebars body, and it is a report rather
-/// than a fallback for the reason the `vis` spelling migration is: the answer
-/// to drift is to fix the document. The failure direction is safe here in a way
-/// it is not there — an unmigrated `{{title}}` publishes as the literal text
-/// `{{title}}`, which is visible on the page rather than silently absent — so
-/// this warns and lets the site out, instead of refusing it.
+/// A body written for a text template engine has them everywhere, and this is a
+/// report rather than a fallback for the reason the `vis` spelling's is: the
+/// answer to drift is to fix the document. The failure direction is safe here
+/// in a way it is not there — an unmigrated `{{title}}` publishes as the
+/// literal text `{{title}}`, which is visible on the page rather than silently
+/// absent — so this warns and lets the site out, instead of refusing it.
 ///
 /// Code is excluded, via the same [`prov::code_spans`] the visibility residue
 /// check uses: a document explaining the syntax quotes it, and quoting is not
@@ -753,9 +749,9 @@ pub fn render(
 /// metadata, and the viewer it is being rendered for.
 ///
 /// Frontmatter keys land at the top level *and* under `page`, which is not
-/// redundancy for its own sake: `:val[title]` is what every body written
-/// against the old Handlebars context says, and `:val[page.title]` is what the
-/// format's own vocabulary says. Both name one value.
+/// redundancy for its own sake: `:val[title]` is what bodies already written
+/// say, and `:val[page.title]` is what the format's own vocabulary says. Both
+/// name one value.
 pub fn page_values(
     frontmatter: &IndexMap<String, YamlValue>,
     file_path: &Path,

@@ -29,15 +29,14 @@
 //! application-support directory is.
 //!
 //! So collection asks an interface, and the layer that owns a disk answers.
-//! Callers with nowhere to keep an answer pass [`NoDigests`] and pay what they
-//! paid before.
+//! Callers with nowhere to keep an answer pass [`NoDigests`] and read every
+//! attachment, every time.
 //!
 //! # Staleness
 //!
 //! An answer is served only when the file's length *and* modification time both
-//! still match what was recorded — the same test prov's `FixityCache`
-//! applies to payload digests, and the same one `IndexCache` already applies to
-//! document *text*, which is a strictly larger thing to be wrong about.
+//! still match what was recorded — the same test prov's `FixityCache` applies
+//! to payload digests.
 //!
 //! Being wrong here has a bounded, one-directional cost: a stale digest that
 //! matches the server's makes the diff call an attachment unchanged and skip
@@ -51,18 +50,18 @@
 //! The same memory is asked one more question, about a file that is **not on
 //! this disk at all**. A workspace synced to a light device — a phone that left
 //! its photographs in the cloud — has files whose bytes live somewhere else
-//! while its history still knows exactly what they are: which digest, how
-//! long. To a collector that only stats, such a file is indistinguishable from
-//! one that was deleted, so it used to be skipped; a publish then found the
-//! photograph on the server but not in the site, and pruned it. The only way
-//! round that was to fetch every photograph before every publish, which is the
-//! cost this whole module exists to avoid, paid in downloads instead of reads.
+//! while its history still knows exactly what they are: which digest, how long.
+//! To a collector that only stats, such a file is indistinguishable from one
+//! that was deleted. Skipped, a publish would find the photograph on the server
+//! but not in the site, and prune it; the only way round that is to fetch every
+//! photograph before every publish, which is the cost this whole module exists
+//! to avoid, paid in downloads instead of reads.
 //!
 //! [`DigestMemo::elsewhere`] answers it. A file the memo describes as
 //! [`Elsewhere`] is collected as a recalled one is — a digest and a length, no
 //! bytes — and a diff treats it exactly as it treats any unchanged attachment.
 //! The disk still wins: the question is asked only after a stat has said the
-//! file is not there, so a file that is present is weighed as it always was,
+//! file is not there, so a file that is present is weighed from the disk,
 //! whatever the memo would have said about it.
 //!
 //! The cost of a wrong answer is the same shape as a stale digest's, and
@@ -107,8 +106,7 @@ pub trait DigestMemo {
     /// this. An answer is not remembered, because there is no stat to remember
     /// it against.
     ///
-    /// The default answers `None`, which is what every memory that predates
-    /// the question says: a file that is not here is skipped, as it always was.
+    /// The default answers `None`: a file that is not here is skipped.
     fn elsewhere(&self, rel: &Path) -> Option<Elsewhere> {
         let _ = rel;
         None
@@ -172,6 +170,7 @@ mod tests {
 
     /// The shape every real implementation has, small enough to reason about:
     /// an answer is served only when both halves of the stat still agree.
+    ///
     /// One remembered file: the stat it was hashed at, and what it hashed to.
     struct Seen {
         len: u64,
@@ -235,8 +234,8 @@ mod tests {
         assert_eq!(memo.elsewhere(Path::new("a.png")), None);
     }
 
-    /// A memory written before the question was asked answers it the way
-    /// `NoDigests` does, without a line of its own.
+    /// A memory that does not implement the question answers it the way
+    /// `NoDigests` does.
     #[test]
     fn a_memo_that_says_nothing_of_elsewhere_knows_nothing_there() {
         let memo = Map::default();

@@ -6,7 +6,8 @@
 //! through [`plates::prov`], so the whole tree names one of it. What lives here
 //! is the three things a library must not decide:
 //!
-//! - **The vocabulary.** [`config`] reads the `sites:` block. `plates` takes a
+//! - **The vocabulary.** [`config`] reads the archive's `exports:`, and the
+//!   deprecated `sites:` block. `plates` takes a
 //!   [`SiteSpec`](plates::SiteSpec) already built, deliberately, so that two
 //!   applications over one archive format can spell a declaration differently
 //!   and still produce the same website.

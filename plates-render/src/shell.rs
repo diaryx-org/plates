@@ -14,15 +14,8 @@
 //! document, which is exactly where inline `<style>` and `<script>` braces
 //! live, and the `braces_that_are_not_slots_pass_through` test below guarantees
 //! that `<style>a{b:c}</style>` and `<script>if(x){{y()}}</script>` survive a
-//! shell verbatim. Handlebars would read `{{y()}}` as an expression, breaking
-//! every existing theme in favour of `\{{`.
-//!
-//! Two further reasons used to be listed here and are recorded as *refuted*,
-//! since both are contradicted by this crate's own code: that handlebars
-//! escapes by its own rule (`register_escape_fn` installs one, so
-//! [`crate::page::html_escape`] could have been it), and that a misspelled
-//! variable cannot be reported precisely (`Template::elements` is `pub`, so
-//! walking the compiled AST to validate slot names is a short function).
+//! shell verbatim. Handlebars would read `{{y()}}` as an expression, and every
+//! theme would have to write `\{{`.
 //!
 //! Bodies pay no delimiter cost, because a body is Markdown — which is why
 //! [`crate::template`] spells its values with a directive instead, and why this
@@ -299,7 +292,7 @@ fn slot_value<'a>(slots: &'a ShellSlots, name: &str) -> &'a str {
         "site_footer" => &slots.site_footer,
         "footer" => &slots.footer,
         "scripts" => &slots.scripts,
-        // Unreachable: `slot_index` accepted the name against the same table.
+        // Unreachable: `slot_segment` accepted the name against the same table.
         _ => "",
     }
 }

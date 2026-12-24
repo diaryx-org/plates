@@ -1092,8 +1092,8 @@ body.has-site-nav {
 }
 
 /* Only the frame tightens on a phone. The body size is deliberately left alone:
-   the old rule set `font-size: 15px` on the body, which threw away whatever a
-   caller had put in `--font-size` — and 16px is the size at which iOS stops
+   a `font-size` on the body here would throw away whatever a caller put in
+   `--font-size` — and 16px is the size at which iOS stops
    zooming a focused field anyway. */
 @media (max-width: 600px) {
     :root {
@@ -1213,12 +1213,10 @@ body.has-site-nav {
 
 /* ── Footnotes ──
  *
- * Two spellings, because two engines have rendered these pages. comrak used
- * `.footnotes` / `.footnote-ref`; twig, which replaced it so Djot and HTML
- * could be published at all, uses the DPUB-ARIA roles (`doc-endnotes`,
- * `doc-noteref`, `doc-backlink`). Both are styled so a site published before
- * that change and one published after look the same — the CSS is served fresh
- * on every publish, but the pages in a namespace are not all re-rendered.
+ * Two spellings. twig writes the DPUB-ARIA roles (`doc-endnotes`,
+ * `doc-noteref`, `doc-backlink`); published pages that carry the older
+ * `.footnotes` / `.footnote-ref` still exist, and this file is served fresh on
+ * every publish while the pages in a namespace are not all re-rendered.
  */
 
 .footnotes,

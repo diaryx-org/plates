@@ -307,13 +307,12 @@ pub fn build_sites(
         // A site with no front page from any source opens on an index
         // synthesized from its entries, in whatever shell it has — which is
         // also what a correct site with one entry looks like. Not when the
-        // archive's root is shared with the audience, which fronts the site as
-        // it always did, nor when a term node exists and its hold keeps it
-        // back, which is a draft rather than a mistake. And said only for a
-        // site that declared something render-facing: one whose gate field
-        // names a vocabulary to hold its term node, or whose export entry
-        // carries a key meant for one. An archive that declared nothing hears
-        // nothing.
+        // archive's root is shared with the audience, which fronts the site
+        // itself, nor when a term node exists and its hold keeps it back, which
+        // is a draft rather than a mistake. And said only for a site that
+        // declared something render-facing: one whose gate field names a
+        // vocabulary to hold its term node, or whose export entry carries a key
+        // meant for one. An archive that declared nothing hears nothing.
         let root_shared = plan.entries.iter().any(|doc| doc.path == session.root_doc)
             || plan.outside_view.contains(&session.root_doc);
         let declared_render = session
@@ -431,9 +430,8 @@ fn identifiers(
 /// What a site is, apart from the documents in it: the five values the whole
 /// of [`assemble`] reads and none of it writes.
 ///
-/// A struct because they arrived one at a time and the call had grown to eight
-/// positional arguments, three of them `&str` — which is a call whose next
-/// argument goes in the wrong place and still compiles.
+/// A struct because eight positional arguments, three of them `&str`, is a call
+/// whose next argument goes in the wrong place and still compiles.
 struct Site<'a> {
     /// The site's path segment, as its declaration names it.
     name: &'a str,
@@ -569,8 +567,8 @@ fn assemble(
         warnings.push(format!("site {name:?}: {error}"));
     }
     // A body template, which unlike the three above is authorial: a page names
-    // itself here when its template will not expand, or when it still writes a
-    // `{{ }}` in a position that is no longer a template.
+    // itself here when its template will not expand, or when it writes a
+    // `{{ }}` in a position that is not a template.
     for error in &rendered.body_template_errors {
         warnings.push(format!("site {name:?}: {error}"));
     }
@@ -725,10 +723,10 @@ mod tests {
     const INDEX: &str =
         "---\ntitle: Audiences\npart_of: '[Vault](/README.md)'\naudience: private\n---\n";
 
-    /// The repro the task was filed with: render keys on the export entry, and
-    /// a gate field whose vocabulary is a flat store. Each unread key is named
-    /// with where it belongs, the store is named as the reason there is no term
-    /// node, and the synthesized front page is said rather than inferred.
+    /// Render keys on the export entry, and a gate field whose vocabulary is a
+    /// flat store. Each unread key is named with where it belongs, the store is
+    /// named as the reason there is no term node, and the synthesized front
+    /// page is said rather than inferred.
     #[test]
     fn a_declaration_plates_is_not_reading_is_named() {
         let warnings = build_warnings(&[

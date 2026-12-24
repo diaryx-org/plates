@@ -1,9 +1,7 @@
 //! Workspace appearance types: theme colors, typography, and favicon.
 //!
 //! These types represent the resolved appearance settings for a workspace,
-//! including theme colors, typography, and favicon. They mirror the frontend
-//! `ThemeDefinition` / `TypographySettings` structures and are the canonical
-//! Rust representation consumed by the rendering engine.
+//! including theme colors, typography, and favicon.
 //!
 //! A caller persists the underlying settings wherever it keeps configuration
 //! and supplies the resolved [`ThemeAppearance`] to the renderer; this crate
@@ -102,7 +100,7 @@ pub enum FontFamily {
 }
 
 impl FontFamily {
-    /// Map to a CSS `font-family` value, mirroring the frontend `FONT_FAMILY_MAP`.
+    /// Map to a CSS `font-family` value.
     pub fn to_css(&self) -> &'static str {
         match self {
             Self::Inter => {
@@ -144,7 +142,7 @@ pub enum ContentWidth {
 }
 
 impl ContentWidth {
-    /// Map to a CSS `max-width` value, mirroring the frontend `CONTENT_WIDTH_MAP`.
+    /// Map to a CSS `max-width` value.
     pub fn to_css(&self) -> &'static str {
         match self {
             Self::Narrow => "55ch",
@@ -167,8 +165,6 @@ impl ContentWidth {
 }
 
 /// Typography settings for a workspace.
-///
-/// Mirrors the frontend `TypographySettings` interface.
 #[derive(Debug, Clone, Default, fig::ToValue, fig::FromValue)]
 pub struct TypographySettings {
     /// Font family choice.

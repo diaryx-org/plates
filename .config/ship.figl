@@ -8,7 +8,7 @@ release_branch = main
 # No `verify`: before cutting, a release runs the jobs below.
 
 # Not on crates.io: plates is consumed from git, by commit, so a tag is a name
-# for a commit and sets nothing off. 0.11.0 was the last version uploaded.
+# for a commit and sets nothing off.
 publishes = false
 
 # CI. `.github/workflows/ci.yml` asks `ship ci --matrix` for these and runs one
@@ -72,11 +72,10 @@ RUSTDOCFLAGS='-D warnings' cargo doc --workspace --all-features --no-deps 2>&1 |
 > > # `cargo publish` verifies it and how a consumer who takes the defaults
 > > # receives it. Every other job says `--all-features`, and in a workspace the
 > > # features one member turns on reach the members it depends on: `plates-cli`
-> > # enables `templating`, so `plates` compiled fine here against a
-> > # `plates_render::site` it had never asked for, and 0.5.0 failed to verify
-> > # from the tarball. Resolver 2 unifies only across the packages named on the
-> > # command line, so one `-p` per command is exactly the isolation a publish
-> > # gets.
+> > # enables `templating`, so `plates` would compile there against a
+> > # `plates_render::site` it never asked for. Resolver 2 unifies only across
+> > # the packages named on the command line, so one `-p` per command is exactly
+> > # the isolation a publish gets.
 > > id = alone
 > > name = Alone
 > > run = '''

@@ -141,7 +141,7 @@ const CLOSE: &str = "</code></pre>";
 ///
 /// Blocks it does not know are returned byte for byte, so a fence tagged with
 /// something that is not a language — or with one no grammar covers — publishes
-/// exactly as it did before this module existed.
+/// as twig wrote it.
 pub fn highlight_code_blocks(html: &str, syntaxes: &Syntaxes) -> String {
     let mut out = String::with_capacity(html.len());
     let mut rest = html;
@@ -161,7 +161,7 @@ pub fn highlight_code_blocks(html: &str, syntaxes: &Syntaxes) -> String {
                 block.class_value, block.extras
             )),
             // Untouched, the open tag's bytes included: a block this pass
-            // declines is a block that renders as it always did.
+            // declines is a block that renders as twig wrote it.
             None => out.push_str(&rest[..block.len]),
         }
         rest = &rest[block.len..];
@@ -271,7 +271,7 @@ contexts:
     }
 
     /// A fence tagged with something that is not a language publishes exactly
-    /// as it did before this module existed — not half-styled, not stripped.
+    /// as twig wrote it — not half-styled, not stripped.
     #[test]
     fn leaves_a_language_it_does_not_know_byte_for_byte() {
         let input = "<pre><code class=\"language-not-a-language\">plain\n</code></pre>";

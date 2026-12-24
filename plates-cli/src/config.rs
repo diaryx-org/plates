@@ -1,5 +1,5 @@
 //! Which sites an archive declares — read from prov's own `exports:`, plus the
-//! deprecated `sites:` block that used to be the spelling.
+//! deprecated `sites:` block.
 //!
 //! **A site is an export.** prov's `exports.<name>` is already a named, gated
 //! set of documents that may leave the archive, which is the whole of what a
@@ -23,9 +23,8 @@
 //! ```
 //!
 //! A gate on some field other than [`plates::AUDIENCE_FIELD`] is not a special
-//! case here and never was one: reading exports directly, `gate.field:
-//! clearance` *is* the gate, and the site carries it in
-//! [`plates::SiteSpec::gate_field`].
+//! case here: reading exports directly, `gate.field: clearance` *is* the gate,
+//! and the site carries it in [`plates::SiteSpec::gate_field`].
 //!
 //! # The deprecated dialect
 //!
@@ -39,15 +38,13 @@
 //!     shell: .config/sites/blog/shell.html
 //! ```
 //!
-//! This was the spelling when the argument for it was that a site's declaration
-//! is a dialect a different host could replace wholesale. It reads from the same
-//! two surfaces prov reads its own config from, in the same order — the root
-//! document's frontmatter first, then the config document the root links to,
-//! which wins — and when it is present it still wins outright over `exports:`,
-//! block for block, so an archive that has not migrated builds exactly what it
-//! built before. What it also does now is say so: every site it declares is
-//! named alongside the export and term node that replace it. plates 0.3 removes
-//! it, along with [`SITES_KEY`], [`SITE_KEYS`] and [`Source`] itself.
+//! It reads from the same two surfaces prov reads its own config from, in the
+//! same order — the root document's frontmatter first, then the config document
+//! the root links to, which wins. Where it is present it wins outright over
+//! `exports:`, block for block, so an archive that has not migrated keeps
+//! building the same site; every site it declares is named in a warning,
+//! alongside the export and term node that replace it. Removing the dialect
+//! takes [`SITES_KEY`], [`SITE_KEYS`] and [`Source`] with it.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -123,8 +120,7 @@ pub enum Source {
 ///
 /// A `sites:` block on either surface wins outright over `exports:` and is
 /// deprecated where it wins; the precedence *between* the two surfaces — root
-/// frontmatter first, config document over it — is prov's own, restated here so
-/// a reader who knows where `views:` goes already knows where `sites:` went.
+/// frontmatter first, config document over it — is prov's own.
 pub fn read_sites(
     root_dir: &Path,
     root_doc: &Path,
@@ -185,12 +181,12 @@ pub fn read_sites(
 /// The render-facing keys an `exports.<name>` entry may carry that plates does
 /// not read there, each with what the site falls back to without it.
 ///
-/// They are the keys a `sites:` entry used to carry, plus the term node's own
+/// They are the keys a `sites:` entry carries, plus the term node's own
 /// spellings, because those are the two places an author coming from either
 /// dialect will reach for. prov reads an export's `label`, `gate`, `view` and
 /// `hold`, and reports a stray key it can call a near-miss of one of those.
-/// These are near-misses of nothing of prov's, so without this list nobody
-/// says a word.
+/// These are near-misses of nothing of prov's, so without this list nobody says
+/// a word.
 pub const UNREAD_EXPORT_KEYS: &[(&str, &str)] = &[
     ("index", "no front page of its own"),
     (FRONT_PAGE_KEY, "no front page of its own"),
@@ -332,10 +328,9 @@ fn specs_from(map: &Mapping, warnings: &mut Vec<String>) -> Vec<SiteSpec> {
             label: text(entry, "label"),
             audience,
             gate_field: text(entry, "gate_field"),
-            // Not a key of this dialect, and not becoming one: `sites:` is
-            // frozen at what it read the day it was deprecated, so a vault that
-            // wants a hold gets it by migrating to `exports:` — which is the
-            // move every deprecation warning here already asks for.
+            // Not a key of this dialect, and not becoming one: a vault that
+            // wants a hold gets it by migrating to `exports:`, which is the
+            // move every deprecation warning here asks for.
             hold: None,
             withhold: None,
             view: text(entry, "view"),

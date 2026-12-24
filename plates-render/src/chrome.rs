@@ -1,9 +1,8 @@
 //! Page chrome spelled as directives: `:::hero` and `:::ledger`.
 //!
-//! A landing page wants a banner and a strip of labelled figures, and until
-//! these two existed the only way to get them was to write the markup by hand
-//! — a `<section class="hero">` around a `<div class="wrap">` around an
-//! eyebrow paragraph. Every editor over the source then showed the chrome as
+//! A landing page wants a banner and a strip of labelled figures. Written as
+//! markup — a `<section class="hero">` around a `<div class="wrap">` around an
+//! eyebrow paragraph — every editor over the source shows the chrome as
 //! content: a stray first line above the heading, labels running into their
 //! figures. These two directives let the source say what the block *is* and
 //! leave the markup to the render.
@@ -360,9 +359,8 @@ mod tests {
         out
     }
 
-    /// The markup the site's pages carried by hand before these directives
-    /// existed, in the shape diaryx.org's About page wrote it: indentation,
-    /// line breaks and all.
+    /// The same chrome written as markup, in the shape a person writes it:
+    /// indentation, line breaks and all.
     const HAND_WRITTEN: &str = r#"<section class="hero">
 <div class="wrap">
 <p class="eyebrow">About the shelf</p>
@@ -403,7 +401,7 @@ What you keep should outlast the tools that made it, and
 :::
 "#;
 
-    /// The directives render to the markup the pages used to write by hand.
+    /// The directives render to the markup a page would write by hand.
     #[test]
     fn hero_and_ledger_render_the_hand_written_markup() {
         let before = md(HAND_WRITTEN);

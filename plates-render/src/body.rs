@@ -11,22 +11,17 @@
 //!    hook — and being a pass over the output is what lets it cover all three
 //!    grammars, hand-written HTML bodies included, with one implementation.
 //!
-//! ## Why twig rather than a Markdown-only parser
+//! ## Why twig
 //!
-//! This crate used to run comrak, which meant Diaryx could only ever publish
-//! Markdown, and meant the publisher parsed a document with a different engine
-//! than the editor did — the editor has always been twig, through `leaf`. One
-//! engine for three grammars is the whole reason `content_format` can exist:
-//! `twig` is already linked into every build (via `prov` *and* `leaf`), it
-//! ships a `wasm32-unknown-unknown` package so this crate stays portable to the
-//! Cloudflare worker, and it covers what comrak covered — tables,
-//! strikethrough, tasklists, footnotes, autolinks, raw-HTML passthrough.
+//! One engine for three grammars is the reason `content_format` can exist, and
+//! it is the engine the editor parses with (through `leaf`), so a published
+//! page and the document on screen are read the same way. `twig` is linked into
+//! every build already (via `prov` *and* `leaf`), and it compiles for
+//! `wasm32-unknown-unknown`, which this crate has to.
 //!
-//! Its HTML is not byte-identical to comrak's: tasklists come out as
-//! `<ul class="task-list">` and footnotes as `role="doc-endnotes"` with `#fn1`
-//! anchors rather than comrak's `#fn-1`. `html_format_css.css` styles both
-//! spellings, so a site published before this change and one published after
-//! render the same.
+//! Tasklists come out as `<ul class="task-list">` and footnotes as
+//! `role="doc-endnotes"` with `#fn1` anchors; `html_format_css.css` styles
+//! both.
 
 use prov::ContentFormat;
 
@@ -39,9 +34,7 @@ use prov::ContentFormat;
 ///
 /// A body twig cannot parse renders as escaped source in a `<pre>` rather than
 /// failing the page: a publish that drops one document's prose on the floor is
-/// worse than one that shows it unformatted, and the alternative — comrak's
-/// infallible signature — was only infallible because it silently accepted
-/// anything as Markdown.
+/// worse than one that shows it unformatted.
 pub fn render_body(body: &str, format: ContentFormat) -> String {
     let html = render_markup(body, format);
     // The built-in grammars. A caller with its own reaches for
@@ -96,10 +89,8 @@ fn render_markup(body: &str, format: ContentFormat) -> String {
 /// A generic directive renders as an element wearing its attributes —
 /// `:::article{.cover}` is `<article class="cover">`, remark-directive's
 /// documented default — which is how a body puts what it knows where a
-/// stylesheet can see it. The alphabet was already spent: `:::vis` and the
-/// template vocabulary are located as directive nodes, so a body has been a
-/// directive-bearing document since either existed. What was missing was the
-/// render honouring the ones it does not itself consume.
+/// stylesheet can see it. `:::vis` and the template vocabulary are located as
+/// directive nodes too, and consumed before this.
 ///
 /// **A bare `:word` is prose.** The extension's grammar admits a text directive
 /// with no label and no attributes anywhere a name follows a colon, and prose
@@ -191,12 +182,12 @@ pub fn preprocess_custom_syntax(source: &str, format: ContentFormat) -> String {
     let mut out = String::with_capacity(len);
     let mut i = 0;
     // Which stretches of the source are opaque, from twig rather than from a
-    // fence-counter of this crate's own. The hand-rolled version knew only
-    // ``` fences and single backticks, so `~~~`, an indented block, a run of two
-    // backticks and a fence inside a list item all leaked their contents to the
-    // scanners below. Spans are computed once, against the *original* text: the
-    // rewrite only ever appends to `out`, so `i` never stops indexing the source
-    // these offsets were taken from.
+    // fence-counter of this crate's own: `~~~`, an indented block, a run of two
+    // backticks and a fence inside a list item are all code to the parser, and
+    // a counter that missed one would leak its contents to the scanners below.
+    // Spans are computed once, against the *original* text: the rewrite only
+    // ever appends to `out`, so `i` never stops indexing the source these
+    // offsets were taken from.
     //
     // A body twig cannot parse degrades to "nothing is code", matching
     // [`render_body`], which shows such a body as source anyway.
@@ -464,8 +455,7 @@ fn html_escape(s: &str) -> String {
 mod tests {
     use super::*;
 
-    /// The Markdown case, which is what every existing test asserted before a
-    /// body had a grammar to be in.
+    /// The Markdown case.
     fn preprocess(source: &str) -> String {
         preprocess_custom_syntax(source, ContentFormat::Markdown)
     }
@@ -594,8 +584,7 @@ mod tests {
 
     /// `\!` is an escape in every grammar this preprocessor runs for, so an
     /// escaped embed is text about an embed — a line of documentation, most
-    /// likely — and turning it into an island was the scanner reading past the
-    /// backslash it should have stopped at.
+    /// likely — and not an island.
     #[test]
     fn an_escaped_embed_is_not_an_island() {
         let out = preprocess(r"Write \![alt](page.html) to embed one.");
@@ -622,9 +611,9 @@ mod tests {
         assert_eq!(out, input);
     }
 
-    /// The spellings of code a hand-rolled backtick counter never knew: a tilde
-    /// fence, an indented block, a two-backtick inline span, and a fence nested
-    /// in a list item. Each used to have its contents rewritten.
+    /// The spellings of code a backtick counter would miss: a tilde fence, an
+    /// indented block, a two-backtick inline span, and a fence nested in a list
+    /// item. None has its contents rewritten.
     #[test]
     fn every_spelling_of_code_is_untouched() {
         for input in [
@@ -668,10 +657,9 @@ mod tests {
         assert!(html.contains("<del>struck</del>"));
     }
 
-    /// The whole comrak feature set this crate used to enable by hand
-    /// (`strikethrough`, `table`, `autolink`, `tasklist`, `footnotes`,
-    /// `unsafe`), asserted against twig so a regression in the engine that
-    /// replaced it cannot land quietly.
+    /// Every Markdown extension a published page may rely on — strikethrough,
+    /// tables, autolinks, tasklists, footnotes, raw HTML — so a regression in
+    /// the engine cannot land quietly.
     #[test]
     fn markdown_still_covers_what_comrak_was_configured_for() {
         let src = "~~struck~~\n\n\

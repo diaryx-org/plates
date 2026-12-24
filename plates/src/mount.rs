@@ -436,7 +436,7 @@ pub async fn collect_mounted<FS: Storage + Clone, Id, Ix: IdIndex>(
     // One outline: the federated tree, each node in the coordinates of the
     // realm it belongs to. A node in a workspace that was reached but not
     // mounted keeps the reference as written and prunes on arrival, exactly as
-    // an unfollowed foreign leaf always has.
+    // an unfollowed foreign leaf does.
     site.outline = vec![outline(&federation.tree, &realms)];
 
     Ok(Mounted {
@@ -493,15 +493,14 @@ fn is_slug(s: &str) -> bool {
 ///
 /// A memo is keyed by workspace-relative path and knows nothing of which
 /// workspace a path is in, so a peer's `img/a.png` and the origin's are one key
-/// to it. For [`recall`](DigestMemo::recall) that has always been tolerable,
-/// because an answer is served only when the file's stat still matches the
-/// one it was remembered at, and a different file at the same path rarely
-/// does. [`elsewhere`](DigestMemo::elsewhere) has no stat to check — it is
-/// asked precisely because there is no file — so lending it would describe a
-/// file missing from the peer with whatever the origin keeps under that name,
-/// and publish the origin's photograph in the peer's place. What the origin
-/// holds in the cloud is the origin's; a peer's absent file is skipped, as it
-/// was before the question existed.
+/// to it. For [`recall`](DigestMemo::recall) that is tolerable, because an
+/// answer is served only when the file's stat still matches the one it was
+/// remembered at, and a different file at the same path rarely does.
+/// [`elsewhere`](DigestMemo::elsewhere) has no stat to check — it is asked
+/// precisely because there is no file — so lending it would describe a file
+/// missing from the peer with whatever the origin keeps under that name, and
+/// publish the origin's photograph in the peer's place. What the origin holds
+/// in the cloud is the origin's; a peer's absent file is skipped.
 struct Lent<'a>(&'a dyn DigestMemo);
 
 impl DigestMemo for Lent<'_> {
@@ -894,7 +893,7 @@ mod tests {
     /// own page's photograph, left in the cloud, ships from the memo; the
     /// peer's missing logo — at a path the memo would gladly answer for, since
     /// a memo cannot tell one workspace's `www/logo.png` from another's — is
-    /// skipped, as it was before the question existed.
+    /// skipped.
     #[test]
     fn a_peer_is_never_described_from_the_origins_memo_of_elsewhere() {
         let (fs, peers) = org_and_fig();

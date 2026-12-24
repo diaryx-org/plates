@@ -21,16 +21,15 @@
 //!   site's own face follows it, so a reader without that face reads the page
 //!   in the face every other page is in rather than in the browser's default.
 //!
-//! Both reach the stylesheet as two custom properties on the page,
-//! `--doc-font` and `--doc-scale`, which the built-in stylesheet reads on
-//! `.content` and its headings. A caller's own stylesheet opts in by reading
-//! the same two names. Nothing is written for a page that names neither, so a
-//! site nobody set renders byte for byte as it did.
+//! Both reach the stylesheet as two custom properties on the page, `--doc-font`
+//! and `--doc-scale`, which the built-in stylesheet reads on `.content` and its
+//! headings. A caller's own stylesheet opts in by reading the same two names.
+//! Nothing is written for a page that names neither.
 //!
 //! `layout:` and `columns:` are not read here. `layout:` is already this
 //! crate's word for which shell a page wears (`bare`, `verbatim`), and a sheet
 //! of paper and a column count mean nothing on a page that scrolls; an unknown
-//! `layout:` word is the site shell, as it always was.
+//! `layout:` word is the site shell.
 
 use prov::{Mapping, Value};
 

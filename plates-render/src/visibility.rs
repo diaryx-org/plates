@@ -27,13 +27,11 @@
 //!
 //! # Why the parser and not a scanner
 //!
-//! This module used to scan text for `:::vis{…}` and `:vis[…]{…}` without
-//! parsing it, which was grammar-blind on purpose — one scanner for three
-//! grammars. It was also blind to everything else, and the cost was a
-//! disclosure bug: a marker inside a code span
-//! (`` `:::vis{.family}` ``, in a document *explaining* the syntax) was treated
-//! as a real directive, and a real directive whose fence a list had indented
-//! was not.
+//! A text scan for `:::vis{…}` and `:vis[…]{…}` would serve three grammars with
+//! one scanner and be blind to everything else, and the cost is disclosure: a
+//! marker inside a code span (`` `:::vis{.family}` ``, in a document
+//! *explaining* the syntax) would be treated as a real directive, and a real
+//! directive whose fence a list had indented would not.
 //!
 //! twig parses the body it is going to render anyway, so the spans are
 //! available for free and they are the spans the renderer will agree with.
@@ -84,11 +82,9 @@ pub enum Error {
     },
     /// A region the parser could not read as one.
     ///
-    /// A `:vis` carrying neither attributes nor an interior. Before twig 4 that
-    /// was what the outer half of a nested inline region,
-    /// `:vis[a :vis[b]{.x} c]{.y}`, parsed as, with `a`, `c` and the `{.y}`
-    /// that scoped them left outside it as prose; twig 4 nests inline
-    /// directives, and such a region now filters from the inside out.
+    /// A `:vis` carrying neither attributes nor an interior. (A nested inline
+    /// region, `:vis[a :vis[b]{.x} c]{.y}`, is not one: twig nests inline
+    /// directives, and it filters from the inside out.)
     ///
     /// Unwrapping a bare marker would delete the word `:vis` and publish
     /// whatever it was meant to scope — a leak with no marker left behind for
@@ -142,11 +138,10 @@ impl Audience<'_> {
     fn admits(&self, declared: &[String]) -> bool {
         match self {
             Self::All => true,
-            // Case-insensitive and trimmed, which is what this has always been.
-            // Deliberately *not* tightened to the gate's exact match in the same
-            // change that moves the spelling to classes: two ways for a region
-            // to vanish silently, landing together, is one migration nobody can
-            // debug. `SitePlan::case_drift` is where that argument belongs.
+            // Case-insensitive and trimmed, where the gate is exact.
+            // Deliberately looser: a region that vanished over a capital would
+            // vanish silently. `SitePlan::case_drift` reports the gate's side
+            // of it.
             Self::Only(wanted) => declared.iter().any(|d| {
                 let d = d.trim();
                 wanted.iter().any(|w| d.eq_ignore_ascii_case(w.trim()))
@@ -582,8 +577,8 @@ mod tests {
         assert!(!out.contains("drop"), "{out:?}");
     }
 
-    /// The bug the text scanner had, and the reason this module parses. A
-    /// document *about* the syntax quotes it; a quoted marker is prose.
+    /// The reason this module parses. A document *about* the syntax quotes it;
+    /// a quoted marker is prose.
     #[test]
     fn a_marker_inside_a_code_span_is_prose() {
         let body = "Write `:::vis{.family}` to scope a region.\n\n:::vis{.family}\nHidden\n:::\n";
@@ -644,10 +639,10 @@ mod tests {
         assert_eq!(out, body);
     }
 
-    /// The migration's sharp edge, and the reason it is safe. The old bare-key
-    /// spelling declares no *class*, so it matches no audience and its content
-    /// is dropped — content vanishes rather than leaking. The marker still goes,
-    /// so this does not trip the residue check.
+    /// The bare-key spelling (`:::vis{family}`) declares no *class*, so it
+    /// matches no audience and its content is dropped — content vanishes rather
+    /// than leaking. The marker still goes, so this does not trip the residue
+    /// check.
     #[test]
     fn the_old_bare_key_spelling_drops_rather_than_leaks() {
         let body = ":::vis{public}\nHidden\n:::\n";

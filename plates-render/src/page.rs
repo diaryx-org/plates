@@ -2,8 +2,7 @@
 //! generation, and small HTML/XML escaping utilities.
 //!
 //! These are pure functions over the value types in [`crate::types`]. The page
-//! *assembly* (full `<html>` document, theme/CSS/favicon) still lives in the
-//! publish plugin and will move here in a later slice.
+//! *assembly* (full `<html>` document, theme/CSS/favicon) is [`crate::html`]'s.
 
 use crate::dates::{EPOCH_RFC3339, to_rfc822, to_rfc3339};
 use crate::html::unescape;
@@ -39,13 +38,13 @@ fn feed_items(pages: &[PublishedPage]) -> Vec<&PublishedPage> {
 /// looks equivalent, since ISO dates sort lexicographically — right up until a
 /// date is not an ISO date, and a vault has ordinary ways to hand over one that
 /// is not. `date_of_document: unknown` is the conventional marker for a
-/// deliberately-undated record: a shoebox
-/// of scans imported on one afternoon must not inherit that afternoon. The
-/// chain is first-key-*present* wins, so the marker stops it here as it does in
-/// a view — but `'u' > '2'`, so a descending raw-string sort put every undated
-/// record *above* every dated one, at the head of the feed. Nothing validates a
-/// `type: date` field, so a typo (`19430512`) or a human spelling (`May 1943`)
-/// arrives the same way and sorts by its own first character.
+/// deliberately-undated record: a shoebox of scans imported on one afternoon
+/// must not inherit that afternoon. The chain is first-key-*present* wins, so
+/// the marker stops it here as it does in a view — but `'u' > '2'`, so a
+/// descending raw-string sort would put every undated record *above* every
+/// dated one, at the head of the feed. Nothing validates a `type: date` field,
+/// so a typo (`19430512`) or a human spelling (`May 1943`) arrives the same way
+/// and sorts by its own first character.
 ///
 /// **Undated is not a date.** The obvious repair — normalize, and let an
 /// unreadable one fall back to [`EPOCH_RFC3339`] like the emitted element does
@@ -497,11 +496,11 @@ pub fn generate_identity_meta(page: &PublishedPage, extra: &[String]) -> String 
 /// `DC.relation` each, the vault's own name for the relation in
 /// `data-relation`.
 ///
-/// A body template has always been able to read these as `relations`; this is
-/// the same edges for whatever reads the *page* rather than its body — a
-/// reader's script that wants a document's transcription, a crawler following
-/// a translation. It is what lets a page say "my transcript is there" without a
-/// script guessing from titles.
+/// A body template reads these as `relations`; this is the same edges for
+/// whatever reads the *page* rather than its body — a reader's script that
+/// wants a document's transcription, a crawler following a translation. It is
+/// what lets a page say "my transcript is there" without a script guessing from
+/// titles.
 ///
 /// Why not `rel="transcription"`: a vault names its relations, and `rel` is a
 /// vocabulary browsers *act on*. A vault entitled to call a relation
@@ -519,7 +518,7 @@ pub fn generate_identity_meta(page: &PublishedPage, extra: &[String]) -> String 
 ///
 /// `declare_schema` writes the `schema.DC` link first, for a page whose
 /// identity tags did not — a document with relations but no identifier. Empty
-/// when there are no relations, so a page without any is the page it was.
+/// when there are no relations.
 #[cfg(feature = "templating")]
 pub fn generate_relation_links(
     relations: &serde_json::Value,
@@ -1089,8 +1088,8 @@ mod tests {
 
     /// The date chain the site's index groups by, answered the same way by the
     /// feeds. A scanned letter's `date_of_document` is the year it was written
-    /// and its `created` is the day it was scanned; the feed used to order by
-    /// the latter while the front page listed by the former.
+    /// and its `created` is the day it was scanned; a feed ordered by the
+    /// latter would disagree with a front page listed by the former.
     #[test]
     fn feeds_order_by_the_same_date_chain_the_index_does() {
         let mut letter = make_page("letter.html", "Letter", false);
@@ -1116,11 +1115,11 @@ mod tests {
         assert!(rss.contains("<pubDate>Tue, 06 Jun 1944 00:00:00 +0000</pubDate>"));
     }
 
-    /// `date_of_document: unknown` is the marker for a record that is
-    /// undated on purpose — a shoebox of scans must not inherit the afternoon
-    /// it was imported. The chain stops at the marker correctly, but a
-    /// descending sort of the *raw* string put `"unknown"` above every ISO
-    /// date, so the undated scans headed the feed wearing a 1970 timestamp.
+    /// `date_of_document: unknown` is the marker for a record that is undated
+    /// on purpose — a shoebox of scans must not inherit the afternoon it was
+    /// imported. The chain stops at the marker correctly, but a descending sort
+    /// of the *raw* string would put `"unknown"` above every ISO date, and head
+    /// the feed with undated scans wearing a 1970 timestamp.
     #[test]
     fn a_deliberately_undated_record_sorts_to_the_bottom() {
         let mut undated = make_page("undated.html", "Undated", false);
@@ -1147,8 +1146,8 @@ mod tests {
     }
 
     /// Nothing validates a `type: date` field, so a typo and a human spelling
-    /// reach the feed the same way the marker does — and used to sort by their
-    /// own first character, above or below the ISO dates by accident.
+    /// reach the feed the same way the marker does, and sorts with the undated
+    /// rather than by its own first character.
     #[test]
     fn an_unparseable_date_does_not_sort_by_its_spelling() {
         let mut wordy = make_page("wordy.html", "Wordy", false);

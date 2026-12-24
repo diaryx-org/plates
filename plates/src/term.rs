@@ -293,9 +293,9 @@ pub async fn read_term_config<FS: Storage + Clone, Id, Ix: IdIndex>(
 /// because `shell:` with nothing after it is how a declaration says "not this
 /// one" while leaving the key in place to remember it existed.
 ///
-/// Public because the `sites:` block a caller may still read spells its settings
-/// by the same rules, and two copies of this would be two rules the day one of
-/// them was fixed. It stops being shared when that block goes.
+/// Public because the `sites:` block a caller may still read spells its
+/// settings by the same rules, and two copies of this would be two rules the
+/// day one of them was fixed.
 pub fn text(entry: &Mapping, key: &str) -> Option<String> {
     entry
         .get(key)

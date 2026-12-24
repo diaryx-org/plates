@@ -1,11 +1,10 @@
-//! Server-side site reconstruction and rendering (ARK Layer 3, Phase 2).
+//! Site reconstruction and rendering.
 //!
-//! Rebuilds [`PublishedPage`]s from stored **sources** and renders the whole
-//! site, mirroring the publish plugin's page-derivation rules so the server can
-//! render-on-write. The stored sources are already audience-scoped and
-//! visibility-filtered (Layer 2), but pre-template — so the per-page pipeline
-//! here is: parse → template → preprocess → render → transform_links → page
-//! assembly. Gated behind the `templating` feature.
+//! Rebuilds [`PublishedPage`]s from collected **sources** and renders the whole
+//! site. The sources are already audience-scoped and visibility-filtered, but
+//! pre-template — so the per-page pipeline here is: parse → template →
+//! preprocess → render → transform_links → page assembly. Gated behind the
+//! `templating` feature.
 //!
 //! Each source is parsed in its own grammar, which [`crate::body`] reads off the
 //! path's extension. A site is not required to be all one format.
@@ -29,9 +28,8 @@ use crate::shell::{ShellExtension, ShellTemplate};
 use crate::types::{
     DateFields, Heading, LinkEdge, NavLink, OutlineNode, PageLayout, PublishedPage, SiteNavNode,
 };
-// Where it was declared until 0.5.0. It lives in `types` now so that a caller
-// that only *assembles* a header or footer — `plates::theme` — does not have
-// to enable `templating` to name the type; the path here still resolves.
+// Declared in `types` so that a caller that only *assembles* a header or footer
+// — `plates::theme` — does not have to enable `templating` to name it.
 pub use crate::types::FrameDoc;
 use crate::{body, embed, links, page, template};
 
@@ -41,8 +39,8 @@ pub struct SourceDoc {
     /// `"subdir/child.md"`. No leading slash. The extension is what decides the
     /// body's grammar, so it is load-bearing rather than decorative.
     pub path: String,
-    /// The raw source (frontmatter + visibility-filtered, pre-template body), as
-    /// stored by Layer 2.
+    /// The raw source: frontmatter, and the visibility-filtered, pre-template
+    /// body.
     pub markdown: String,
     /// Whether this is the workspace root/index page (renders to `index.html`).
     pub is_root: bool,
@@ -140,20 +138,19 @@ pub struct SiteOptions {
     /// `plates::CollectedSite::outline`.
     ///
     /// Empty falls the nav back to each page's own resolved
-    /// `contents`/`part_of` links, which is what every site published before
-    /// this existed got. Nodes naming documents this site does not publish are
-    /// pruned; their published descendants hoist. See [`crate::nav`].
+    /// `contents`/`part_of` links. Nodes naming documents this site does not
+    /// publish are pruned; their published descendants hoist. See
+    /// [`crate::nav`].
     pub outline: Vec<OutlineNode>,
     /// Which frontmatter fields hold a page's dates, as the workspace stamps
-    /// them. The default reads the literal `created` and `updated`, which is
-    /// what every site published before this existed got. See [`DateFields`].
+    /// them. The default reads the literal `created` and `updated`. See
+    /// [`DateFields`].
     pub date_fields: DateFields,
     /// The site's shell template, as the text of the template file.
     ///
     /// A string rather than a path because this crate reads nothing: it is
     /// `wasm32-unknown-unknown`-portable, so a caller with a template on disk
-    /// loads it and passes it in. `None` uses the built-in shell, which is what
-    /// every site published before templates existed gets — byte for byte.
+    /// loads it and passes it in. `None` uses the built-in shell.
     ///
     /// The template is the whole document, `<!DOCTYPE html>` to `</html>`, with
     /// named slots for the parts a render computes. `{{name}}` inserts a text
@@ -261,8 +258,7 @@ pub struct SiteOptions {
     /// `id:notes/1ch2991`, an `ark:/12345/…`, a DOI — most specific first. An
     /// entry **replaces** the plain `id:` default for that page rather than
     /// adding to it, because the two are the same document said twice; a caller
-    /// that wants both writes both. Empty is every site published before this
-    /// existed, which keeps its pages byte for byte.
+    /// that wants both writes both.
     ///
     /// See [`crate::page::generate_identity_meta`] for what is written.
     pub identifiers: HashMap<String, Vec<String>>,
@@ -409,23 +405,22 @@ pub struct SiteRender {
     pub syntax_errors: Vec<String>,
     /// What went wrong in a page's **body** template, named by the page.
     ///
-    /// A body whose template will not expand publishes its own source, which
-    /// used to happen with nothing reported at all — the failure this crate
-    /// spent [`template_error`](Self::template_error) and
-    /// [`page_shell_errors`](Self::page_shell_errors) refusing to allow for a
-    /// *shell*, arriving through the one surface that had no channel for it.
-    /// It carries the `{{ }}` migration's warnings too, which are not failures:
-    /// a brace outside a link destination is no longer a template, and the page
+    /// A body whose template will not expand publishes its own source, and says
+    /// so here, as [`template_error`](Self::template_error) and
+    /// [`page_shell_errors`](Self::page_shell_errors) do for a *shell*. It
+    /// carries warnings that are not failures too: a `{{ }}` outside a link
+    /// destination or a directive's attributes is not a template, and the page
     /// publishes it as the text it is.
     pub body_template_errors: Vec<String>,
 }
 
 /// Reconstruct [`PublishedPage`]s from stored sources, fully rendering each
-/// page's `rendered_body` (template → preprocess → comrak → link rewrite).
+/// page's `rendered_body` (template → preprocess → twig → link rewrite).
 ///
 /// The returned set does **not** include a synthesized index; that is
 /// [`synthesize_index`]'s job, applied by [`render_site`] when no source claims
 /// `is_root`.
+///
 /// The returned set also drops whatever the body templates had to say. A
 /// caller that wants those calls [`render_site`], which carries them in
 /// [`SiteRender::body_template_errors`]; this entry point has no error channel
@@ -901,9 +896,8 @@ fn entry_value(
 /// The buckets and their order are prov's, not this crate's: a published site
 /// and the picker over the archive it came from must file a letter about two
 /// people under both their names, and in the same order, or the site reads
-/// differently from the vault. That is the same reasoning that made
-/// [`Grouping`] prov's rather than a copy of it, applied one layer further out
-/// — the grouper is pure, so it costs this crate none of its portability.
+/// differently from the vault. The grouper is pure, so it costs this crate none
+/// of its portability.
 ///
 /// Empty when the arrangement is containment, because then nothing is grouped —
 /// which is also the honest answer for `:::group` on an ungrouped site: no
@@ -1047,11 +1041,10 @@ fn page_context_values(
 impl Collected {
     /// The entry a resolved nav link names.
     ///
-    /// Falls back to the link's own title and href — the shape `children` and
-    /// `parent` used to hold — for a link whose target published under a
-    /// coordinate no entry claims, which `resolve_link` already makes rare and
-    /// this makes harmless: a template reading `.title` and `.href` off it is
-    /// still answered.
+    /// Falls back to the link's own title and href — for a link whose target
+    /// published under a coordinate no entry claims, which `resolve_link`
+    /// already makes rare and this makes harmless: a template reading `.title`
+    /// and `.href` off it is still answered.
     fn entry_of(&self, link: &NavLink) -> JsonValue {
         self.by_href
             .get(&link.href)
@@ -1096,8 +1089,7 @@ fn breadcrumbs_of(from: &Path, collected: &Collected) -> Vec<JsonValue> {
 /// set (see [`synthesize_index`]). Under explicit-only audience visibility that
 /// is the ordinary case, not a fallback: a vault's root document is private
 /// unless its author tagged it, and promoting whichever entry happened to sort
-/// first made the site's front page — and, through the publish layer, its ARK —
-/// depend on traversal order.
+/// first would make the site's front page depend on traversal order.
 pub fn render_site(sources: &[SourceDoc], opts: &SiteOptions) -> SiteRender {
     #[cfg(feature = "syntax-highlighting")]
     let syntaxes = resolve_syntaxes(opts);
@@ -1106,9 +1098,8 @@ pub fn render_site(sources: &[SourceDoc], opts: &SiteOptions) -> SiteRender {
 
     // Read the site's name off an **authored** root, before synthesis can add
     // one. A synthesized front page is named *after* the site, so asking it
-    // what the site is called only ever returns the placeholder back — which is
-    // how every page of a rootless site came to be titled "… - Index" and to
-    // announce `og:site_name: Index` to every reader that scraped it.
+    // what the site is called only returns the placeholder back, and would
+    // title every page of a rootless site "… - Index".
     let site_title = opts
         .site_title
         .clone()
@@ -1283,10 +1274,8 @@ pub fn render_site(sources: &[SourceDoc], opts: &SiteOptions) -> SiteRender {
             })
             .unwrap_or_default();
         // Advertised on exactly the condition the files are written under
-        // below. The tags used to hang off `generate_feeds` alone, so a render
-        // with no base URL — every published site, since no client sent one —
-        // put a `<link rel="alternate">` on every page pointing at a
-        // `feed.xml` the same render had just decided to skip.
+        // below, so a render with no base URL never puts a
+        // `<link rel="alternate">` on a page pointing at a `feed.xml` it skips.
         let feeds = if writes_feeds {
             page::generate_feed_link_tags(&links::root_prefix(&p.dest_filename))
         } else {
@@ -1440,9 +1429,9 @@ fn page_skeleton(
     let updated = opts.date_fields.updated_in(fm).map(String::from);
     let date_of_document = frontmatter::get_string(fm, "date_of_document").map(String::from);
     // One line, because the chain, the grain and the multi-valued case are all
-    // the view spec's to answer now — including the two spellings a field
-    // permits (`people: Grandpa` and `people: [Grandpa, Nan]`), which prov
-    // reads the same way.
+    // the view spec's to answer — including the two spellings a field permits
+    // (`people: Grandpa` and `people: [Grandpa, Nan]`), which prov reads the
+    // same way.
     let group_keys = group_labels(
         opts.arrangement
             .keys_of(&current_path, &YamlValue::Mapping(fm.clone())),
@@ -1818,20 +1807,19 @@ impl Drawable<'_> {
 ///
 /// The stored body is already visibility-filtered; template expansion still
 /// needs to run (sources are stored pre-template). `template::render*`
-/// re-applies visibility (a no-op now) and then expands the directives.
+/// re-applies visibility, which finds nothing left to remove, and then expands
+/// the directives.
 ///
-/// A template that will not expand still publishes its own source — there is
-/// no better body to publish — but it no longer does so *quietly*. The page
-/// names itself in `reports`, which `render_site` carries out as
-/// `SiteRender::body_template_errors`, on the principle the shell templates
-/// already hold to: silently serving the wrong thing is how a broken theme
-/// survives a release.
+/// A template that will not expand still publishes its own source — there is no
+/// better body to publish — and the page names itself in `reports`, which
+/// `render_site` carries out as `SiteRender::body_template_errors`, on the
+/// principle the shell templates hold to: silently serving the wrong thing is
+/// how a broken theme survives a release.
 ///
 /// The format is the *document's*, read off its extension, not the vault's
-/// `content_format`: one site can hold a `.md` transcription beside the
-/// `.html` artifact it transcribes, and each has to be parsed as what it is.
-/// A path with no recognized extension falls back to Markdown, which is what
-/// every document in every vault written before this was.
+/// `content_format`: one site can hold a `.md` transcription beside the `.html`
+/// artifact it transcribes, and each has to be parsed as what it is. A path
+/// with no recognized extension falls back to Markdown.
 fn render_source_body(
     body: &str,
     format: ContentFormat,
@@ -2147,12 +2135,6 @@ fn sort_entries(entries: &mut [&PublishedPage], by_date: bool) {
     }
 }
 
-// `cut_date` and `field_values` used to live here. `Grain::cut` and
-// `Grouping::keys_of` are both, and are the ones the vault already uses — the
-// date cut with its validation (`banana` at year grain is not the group `bana`)
-// and the two field spellings permitted (`people: Grandpa` and
-// `people: [Grandpa, Nan]`) included.
-
 /// `<ul>` of links to entries.
 fn render_entry_list(entries: &[&PublishedPage]) -> String {
     let mut out = String::from("<ul class=\"entry-list\">\n");
@@ -2257,14 +2239,12 @@ fn resolve_link(
 /// no code of this crate's, and a spelling the vault's own `prov check`
 /// accepts cannot be one the site refuses.
 ///
-/// What it does not know is the workspace's name, so a reference qualified
-/// with it (`id:<this workspace>/<id>`) is foreign here and names nothing —
-/// as it did before.
+/// What it does not know is the workspace's name, so a reference qualified with
+/// it (`id:<this workspace>/<id>`) is foreign here and names nothing.
 ///
-/// Read as a path alone, an `id:` entry named a file called `id:…` that no
-/// source has, and the page it pointed at landed flat at the top of the nav
-/// as a one-sided link — listed by its container, in a spelling the fallback
-/// could not read.
+/// Read as a path alone, an `id:` entry would name a file called `id:…` that no
+/// source has, and the page it points at would land flat at the top of the nav
+/// as a one-sided link.
 struct Resolver {
     graph: prov::Graph<prov::InMemoryFs, prov::InMemoryIndex>,
     titles: prov::TitleIndex,
@@ -2353,7 +2333,7 @@ impl Resolver {
     }
 }
 
-// ── Filename helpers (ported from the publish plugin) ────────────────────────
+// ── Filename helpers ─────────────────────────────────────────────────────────
 
 pub use crate::types::output_filename;
 
@@ -2634,7 +2614,7 @@ mod tests {
         assert!(artifact_page.rendered_body.contains("<em>HTML</em>"));
 
         // The root's link to the `.dj` note resolves to the note's dest page,
-        // which is the half `md_link_canonical`'s `.md` test used to miss.
+        // which a test for `.md` alone would miss.
         let home = pages.iter().find(|p| p.is_root).unwrap();
         assert!(
             home.rendered_body.contains(r#"href="note.html""#),
@@ -2712,14 +2692,13 @@ mod tests {
         assert_eq!(parent.title, "Home");
     }
 
-    /// A `contents:`/`part_of:` entry is read in every spelling prov reads —
-    /// a path, an `id:<id>` (what a document keeps across moves, and what
-    /// diaryx writes for a page it creates under a section), the legacy
-    /// `colophon:` form, a `[[Title]]` alias, a bare file stem — and lands on
-    /// the page it names, exactly as a path entry does. With no outline
-    /// supplied, the nav is built from these links, and a child its container
-    /// listed only by id used to fall out of the section and onto the top
-    /// level as a one-sided link.
+    /// A `contents:`/`part_of:` entry is read in every spelling prov reads — a
+    /// path, an `id:<id>` (what a document keeps across moves, and what diaryx
+    /// writes for a page it creates under a section), the legacy `colophon:`
+    /// form, a `[[Title]]` alias, a bare file stem — and lands on the page it
+    /// names, exactly as a path entry does. With no outline supplied, the nav
+    /// is built from these links, and a child its container lists only by id
+    /// still nests in the section.
     #[test]
     fn a_relation_entry_resolves_in_every_spelling_prov_reads() {
         let index = "---\ntitle: Home\ncontents:\n  - \"/blog/blog.md\"\n---\nHi.\n";
@@ -2971,9 +2950,9 @@ mod tests {
     }
 
     /// The literal names stay the fallback, page by page: a workspace that
-    /// declares no stamp reads `created` and `updated` as it always has, and a
-    /// page that predates the stamp — or comes from a mounted peer that stamps
-    /// the literal names — keeps its dates under one that does.
+    /// declares no stamp reads `created` and `updated`, and a page that
+    /// predates the stamp — or comes from a mounted peer that stamps the
+    /// literal names — keeps its dates under one that does.
     #[test]
     fn a_page_without_the_stamped_field_falls_back_to_the_literal_name() {
         let note = "---\ntitle: Note\ncreated: 2025-05-06\nupdated: 2025-07-08\n---\nBody.\n";
@@ -3212,11 +3191,9 @@ mod tests {
         assert!(mon.html.contains("<title>Monday - Diaryx<"));
     }
 
-    /// A feed is absolute URLs, so a render with no base URL writes none —
-    /// and, since these two were separate conditions, used to put a
-    /// `<link rel="alternate">` on every page pointing at the `feed.xml` it
-    /// had just skipped. Every published site was in that state, because the
-    /// base URL came from a parameter no client sent.
+    /// A feed is absolute URLs, so a render with no base URL writes none — and
+    /// puts no `<link rel="alternate">` on a page pointing at the `feed.xml` it
+    /// skipped.
     #[test]
     fn a_site_with_no_base_url_advertises_no_feed() {
         let sources = vec![src("mon.md", &entry("Monday", "2026-07-27"), false)];
@@ -3237,9 +3214,9 @@ mod tests {
         }
     }
 
-    /// A site with no authored root used to be named after the index
-    /// synthesized for it, so every page announced the site as "Index" — in its
-    /// `<title>`, its `og:site_name` and both feeds.
+    /// A site with no authored root is not named after the index synthesized
+    /// for it, which would announce the site as "Index" in every `<title>`, its
+    /// `og:site_name` and both feeds.
     #[test]
     fn a_rootless_site_is_not_named_after_its_generated_index() {
         let sources = vec![src("mon.md", &entry("Monday", "2026-07-27"), false)];
@@ -3302,8 +3279,7 @@ mod tests {
         assert!(entry_page.html.contains("<title>Monday - Site<"));
     }
 
-    /// An authored root still names the site — the fix is about where the name
-    /// comes from when there is no such page, not about overriding one.
+    /// An authored root names the site.
     #[test]
     fn an_authored_root_still_names_the_site() {
         let root = "---\ntitle: Home\n---\nHand written.\n";
@@ -4341,9 +4317,8 @@ mod tests {
     }
 
     /// `groups` comes back in prov's order — ascending by key — however the
-    /// sources happened to be handed over. Source order was the old rule, and
-    /// it made the same archive read two ways depending on which document the
-    /// walk reached first.
+    /// sources happened to be handed over. In source order the same archive
+    /// would read two ways depending on which document the walk reached first.
     #[test]
     fn a_templates_groups_are_ordered_by_key_not_by_arrival() {
         let index = "---\ntitle: Home\n---\n:::each{of=groups as=g}\n- :val[g.key]\n:::\n";
@@ -5073,9 +5048,9 @@ mod tests {
         );
     }
 
-    /// The `{{ }}` migration: a brace outside a link destination publishes as
-    /// itself and names its own page, rather than vanishing or being
-    /// substituted.
+    /// A `{{ }}` left from an engine template: a brace outside a link
+    /// destination publishes as itself and names its own page, rather than
+    /// vanishing or being substituted.
     #[test]
     fn a_stray_brace_is_reported_against_the_page_that_wrote_it() {
         let index = "---\ntitle: Home\n---\nWelcome to {{ title }}.\n";
@@ -5093,8 +5068,8 @@ mod tests {
         );
     }
 
-    /// A body template that will not expand publishes its own source — and
-    /// says so, which is the half that used to be missing.
+    /// A body template that will not expand publishes its own source — and says
+    /// so.
     #[test]
     fn a_broken_body_template_is_reported_rather_than_swallowed() {
         let index = "---\ntitle: Home\n---\n:::if{equals=title}\nX\n:::\n";

@@ -13,7 +13,7 @@
 //! A body's grammar is its own — Markdown, Djot or HTML, read off the source
 //! document's extension via [`prov::ContentFormat`] — and all three go through
 //! one parser, `twig`. See [`body`] for why that is the same parser the editor
-//! uses and what changed in the output when it stopped being comrak.
+//! uses.
 //!
 //! It must remain portable to `wasm32-unknown-unknown`, which is a constraint
 //! rather than a preference: no host functions, no filesystem, no entropy and

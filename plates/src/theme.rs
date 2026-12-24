@@ -189,8 +189,7 @@ pub async fn read_theme<FS: Storage + Clone, Id, Ix: IdIndex>(
 /// A site's arrangement, from the view it declares.
 ///
 /// A site naming no view — or one naming a view the vault no longer declares —
-/// is arranged by containment, which is [`Arrangement`]'s default and what a
-/// site published before views existed gets.
+/// is arranged by containment, which is [`Arrangement`]'s default.
 pub fn arrangement_for(spec: &SiteSpec, views: &[ViewSpec]) -> Arrangement {
     spec.view
         .as_deref()

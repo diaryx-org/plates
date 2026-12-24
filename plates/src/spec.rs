@@ -85,8 +85,8 @@ pub struct SiteSpec {
     /// fields, and a workspace-wide setting could not express that.
     ///
     /// Changing it does not loosen anything. The gate is still exact after
-    /// trimming and still closed by default, so a document that declares nothing
-    /// under the named field is visible to nobody, exactly as before.
+    /// trimming and still closed by default, so a document that declares
+    /// nothing under the named field is visible to nobody.
     pub gate_field: Option<String>,
     /// The document field this site reads a *not yet* out of — prov's
     /// [`hold`](prov::exports::ExportSpec::hold). A document the gate admits
@@ -95,8 +95,7 @@ pub struct SiteSpec {
     /// in [`SitePlan::held`] rather than lost among the documents the gate
     /// refused.
     ///
-    /// `None` is a site with no hold, which is every site declared before the
-    /// key existed: the gate alone decides, exactly as before.
+    /// `None` is a site with no hold: the gate alone decides.
     ///
     /// Per-site for the reason [`gate_field`](Self::gate_field) is: a hold is
     /// per-export in prov, and two sites over one vault may legitimately hold
@@ -114,8 +113,7 @@ pub struct SiteSpec {
     /// there, or links to the audience's term node, is kept back: off the
     /// site, and named in [`SitePlan::kept_back`].
     ///
-    /// `None` is a site with no keep-back, which is every site declared before
-    /// the key existed. Like the hold, it only ever narrows.
+    /// `None` is a site with no keep-back. Like the hold, it only ever narrows.
     pub withhold: Option<String>,
     /// The [`ViewSpec`](prov::ViewSpec) naming this site's arrangement, by its
     /// key under `views`. `None` publishes the gate's whole set, arranged by
@@ -135,8 +133,7 @@ pub struct SiteSpec {
     ///
     /// The template is the whole outer document, `<!DOCTYPE html>` to
     /// `</html>`, with named slots for the parts a render computes — see
-    /// `plates_render::shell`. `None` uses the built-in shell, which is what
-    /// every site published before templates existed gets, byte for byte.
+    /// `plates_render::shell`. `None` uses the built-in shell.
     ///
     /// A path rather than the text, because a shell is a file someone edits.
     /// Any vault-relative path is honoured; [`SITE_ASSETS_DIR`] is only the
@@ -610,12 +607,12 @@ pub fn finish(
 /// Documents a gate held back that differ from its value only in case or
 /// surrounding space.
 ///
-/// The whole migration risk in one function. prov's gate is exact after
-/// trimming, and it is right to be: a gate that forgives casing is a gate that
-/// forgives a typo, and the typo it forgives is the one that publishes a
-/// document. But a vault written under an older case-insensitive rule may hold
-/// `audience: Public` in perfectly good faith, and flipping the rule takes those
-/// documents off the site with nothing said. This is what gets said.
+/// prov's gate is exact after trimming, and it is right to be: a gate that
+/// forgives casing is a gate that forgives a typo, and the typo it forgives is
+/// the one that publishes a document. But a vault written under a
+/// case-insensitive rule may hold `audience: Public` in perfectly good faith,
+/// and the exact gate leaves those documents off the site with nothing said.
+/// This is what gets said.
 ///
 /// Deliberately a *report*, never a fallback. Nothing here puts a document back
 /// in the set — the answer to drift is to fix the document, which is also what
@@ -844,9 +841,7 @@ mod tests {
     }
 
     /// A site's hold is prov's, spelled the site's way: the field reaches the
-    /// export untouched, and a site that names none exports none — which is
-    /// what keeps every site declared before the key existed planning exactly
-    /// as it did.
+    /// export untouched, and a site that names none exports none.
     #[test]
     fn a_sites_hold_is_the_exports_hold() {
         assert_eq!(
@@ -941,9 +936,8 @@ mod tests {
         );
     }
 
-    /// The migration's one sharp edge, reported rather than absorbed. Under the
-    /// old case-insensitive rule `Family` published; under prov's gate it does
-    /// not, and the author is told which file to fix.
+    /// Reported rather than absorbed: `Family` does not match prov's gate for
+    /// `family`, and the author is told which file to fix.
     #[test]
     fn casing_drift_is_named_not_forgiven() {
         let plan = finish(

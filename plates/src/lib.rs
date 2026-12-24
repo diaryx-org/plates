@@ -22,8 +22,8 @@
 //!   correct answers about a leading `/` have to be reconciled.
 //! - **The reference scan.** Which files a page drags along: link targets,
 //!   `src`/`href`/`srcset` attributes, and the frontmatter `attachments:`,
-//!   `styles:` and `scripts:` lists. Grammar-blind, so Markdown, Djot and HTML
-//!   all work through one scanner.
+//!   `styles:` and `scripts:` lists. One scanner for Markdown, Djot and HTML,
+//!   and what a body only *quotes* in code is not a reference.
 //! - **Destinations.** Path-to-URL shaping, `serve_at:` claims, and refusing two
 //!   documents that claim one address rather than letting one quietly overwrite
 //!   the other.

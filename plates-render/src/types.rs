@@ -345,12 +345,11 @@ impl PublishedPage {
     ///
     /// The one chain, so a site cannot disagree with itself. A grouped
     /// arrangement files and orders entries by this (it is the chain prov's
-    /// `views` cuts by), and
-    /// the feeds, the sitemap and `article:published_time` used to answer a
-    /// different question — `updated` → `created` — so a journal of scanned
-    /// letters, whose `date_of_document` is the year it was written and whose
-    /// `created` is the day it was scanned, syndicated in scanning order while
-    /// its own front page listed it by letter date.
+    /// `views` cuts by), and the feeds, the sitemap and
+    /// `article:published_time` read it too. Answered with `created`, a journal
+    /// of scanned letters — whose `date_of_document` is the year each was
+    /// written and whose `created` is the day it was scanned — would syndicate
+    /// in scanning order while its own front page listed it by letter date.
     pub fn published_date(&self) -> Option<&str> {
         self.date_of_document
             .as_deref()
@@ -516,19 +515,13 @@ pub struct PublishResult {
 /// What a grouped arrangement sorts entries into groups by: a view's `key:`,
 /// the CEL expression prov groups the vault's own lens with.
 ///
-/// prov's own, not a mirror of it. This used to be a redeclaration — the crate
-/// sits below the workspace layer and must stay portable to
-/// `wasm32-unknown-unknown`, so it kept its own `DateGrain` and `Grouping` with
-/// the spellings and prefix lengths copied across, on the reasoning that a site
-/// grouped "by year" must cut dates the same way the app's lens does or the
-/// published archive reads differently from the vault it came from.
-///
-/// Since prov 0.5 the grouping engine is `prov-views`, which reaches nothing
-/// that can write and is already in this crate's dependency graph — and since
-/// prov 0.16 a view's grouping is an expression (`month(first(date_of_document,
-/// created))`) whose evaluator is portable too. So the published site groups
-/// through the same [`Evaluator::keys`] the vault does, and "identical" is a
-/// fact rather than a promise two copies make to each other.
+/// prov's own, not a mirror of it: a site grouped "by year" must cut dates the
+/// same way the app's lens does or the published archive reads differently from
+/// the vault it came from. The grouping engine is `prov-views`, which reaches
+/// nothing that can write, and a view's grouping is an expression
+/// (`month(first(date_of_document, created))`) whose evaluator is portable to
+/// `wasm32-unknown-unknown`. So the published site groups through the same
+/// [`Evaluator::keys`] the vault does.
 pub use prov::grain::Grain;
 pub use prov::views::{Evaluator, Expression, KeyShape};
 
@@ -632,20 +625,19 @@ pub fn serve_at_dest(value: &str) -> Option<String> {
 /// # A folder note publishes as its directory's index
 ///
 /// A source whose file stem is the name of the directory holding it —
-/// `page/page.md`, `2026/2026.dj`, `about/about.html` — is that directory's
-/// own note, the same document an `about/index.md` would be. The two spellings
-/// are interchangeable across note-taking tools, and only one of them used to
-/// land on `about/index.html`; the other published at `about/about.html` and
-/// left the directory with no index at all, so a reader who asked for
-/// `about/` got nothing. Both now publish at `<dir>/index.html`.
+/// `page/page.md`, `2026/2026.dj`, `about/about.html` — is that directory's own
+/// note, the same document an `about/index.md` would be. The two spellings are
+/// interchangeable across note-taking tools, so both publish at
+/// `<dir>/index.html`; at `about/about.html` the note would leave the directory
+/// with no index at all, and a reader who asked for `about/` would get nothing.
 ///
-/// `index.md` needs no case of its own here and never did: swapping its
-/// extension already yields `index.html`. This is the same destination reached
-/// by the other spelling, which is exactly why the two cannot both be used in
-/// one directory — `page/page.md` and `page/index.md` side by side claim
-/// `page/index.html` twice. Collection refuses that pair by name
-/// (`plates`'s `DestinationClaimedTwice`); nothing is reported here, because
-/// this function sees one path at a time and has no second one to name.
+/// `index.md` needs no case of its own here: swapping its extension already
+/// yields `index.html`. This is the same destination reached by the other
+/// spelling, which is exactly why the two cannot both be used in one directory
+/// — `page/page.md` and `page/index.md` side by side claim `page/index.html`
+/// twice. Collection refuses that pair by name (`plates`'s
+/// `DestinationClaimedTwice`); nothing is reported here, because this function
+/// sees one path at a time and has no second one to name.
 ///
 /// A file with no directory above it is nobody's folder note: `page.md` at the
 /// site root publishes at `page.html`. The comparison is against the immediate

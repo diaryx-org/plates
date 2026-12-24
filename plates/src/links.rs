@@ -280,10 +280,7 @@ mod tests {
     }
 
     /// Everything prov can resolve, and the two it deliberately does not
-    /// (external and foreign), leave the report empty. `SameDocument` is why
-    /// the prov floor is 0.9.2: before it, `#3` resolved as a path to the
-    /// citing document and every locator in the archive would have had to be
-    /// recognized here by hand.
+    /// (external and foreign), leave the report empty.
     #[test]
     fn a_link_prov_can_follow_or_will_not_judge_is_never_a_diagnostic() {
         let census = vec![

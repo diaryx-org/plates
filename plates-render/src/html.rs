@@ -3,10 +3,9 @@
 //! static CSS/favicon assets.
 //!
 //! Appearance is a *caller-supplied* input ([`SiteStyle`]) with built-in
-//! defaults. A publishing client can pass a color theme, fully-custom CSS, or a
-//! custom favicon; when it passes nothing, the server-side default styling
-//! (the bundled stylesheet, no favicon) is used. The same renderer runs
-//! client-side (publish plugin) and server-side (ARK Layer 3 render-on-write).
+//! defaults. A caller can pass a color theme, fully-custom CSS, or a custom
+//! favicon; when it passes nothing, the default styling (the bundled
+//! stylesheet, no favicon) is used.
 //!
 //! The *document* around the body is caller-supplied on the same terms: a
 //! [`ShellTemplate`] replaces the built-in shell below, filling the same
@@ -145,8 +144,7 @@ pub struct PageContext<'a> {
     /// `generate_seo` said, because identity is not marketing: a site with no
     /// address still has documents, and the reason to name them is a reader's
     /// annotation layer rather than a crawler. Nothing is added to the head
-    /// when it is empty, so a page whose document has no identifier is
-    /// byte-for-byte the page it was.
+    /// when it is empty.
     pub identity_meta: &'a str,
     /// Pre-rendered `<link rel="DC.relation">` tags — what this page's declared
     /// relations point at, as `page::generate_relation_links` writes them —
@@ -232,13 +230,9 @@ fn script_tags(scripts: &[String], prefix: &str) -> Vec<String> {
         .collect()
 }
 
-/// Join a run of head/script tags the way both shells indent them.
-/// The page's identity tags as a head entry, or nothing at all.
-///
-/// An entry rather than a slot of its own so that a page whose document has no
-/// identifier — and every page published before this existed — is written
-/// exactly as it was, down to the whitespace: an empty entry would leave a
-/// blank line in every head on the site.
+/// The page's identity tags as a head entry, or nothing at all: an empty entry
+/// would leave a blank line in the head of every page whose document has no
+/// identifier.
 fn identity_tags(ctx: &PageContext<'_>) -> Option<String> {
     (!ctx.identity_meta.is_empty()).then(|| ctx.identity_meta.to_string())
 }
@@ -247,6 +241,7 @@ fn relation_tags(ctx: &PageContext<'_>) -> Option<String> {
     (!ctx.relation_links.is_empty()).then(|| ctx.relation_links.to_string())
 }
 
+/// Join a run of head/script tags the way both shells indent them.
 fn join_tags(tags: Vec<String>) -> String {
     tags.join("\n    ")
 }
@@ -706,9 +701,8 @@ impl HtmlRenderer {
 /// place inside whatever `<footer>` it writes.
 ///
 /// Empty when no [`Generator`] is named, which is what an unbranded render is.
-/// It used to carry its own `<footer>` element; the built-in shell now writes
-/// one for the site footer and this together, so a caller's stylesheet that
-/// selected `footer` still reaches it.
+/// It carries no `<footer>` element of its own: the built-in shell writes one
+/// around the site footer and this together.
 fn footer_html(generator: Option<&Generator>) -> String {
     let Some(generator) = generator else {
         return String::new();

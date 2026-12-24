@@ -12,12 +12,12 @@ use prov::{Mapping, Value};
 /// used: rendering is handed text whose metadata is always a fenced block,
 /// never a bare config file.
 ///
-/// It stays `.md` even now that a body may be Djot or HTML, and that is not an
-/// oversight. The collector re-fences every gathered source's metadata as delimited
-/// YAML regardless of the carrier the document had on disk (`plates::collect`),
-/// so what arrives here is always a `---` block — which is exactly what this extension tells prov to expect. The
-/// *body's* grammar is read from the real path, one layer up in
-/// [`crate::site`], and never from this.
+/// It stays `.md` even though a body may be Djot or HTML. The collector
+/// re-fences every gathered source's metadata as delimited YAML regardless of
+/// the carrier the document had on disk (`plates::collect`), so what arrives
+/// here is always a `---` block — which is exactly what this extension tells
+/// prov to expect. The *body's* grammar is read from the real path, one layer
+/// up in [`crate::site`], and never from this.
 const DOC_PATH: &str = "frontmatter.md";
 
 /// A document split into its metadata mapping and its body.

@@ -68,10 +68,10 @@ impl SourceStamp for NoStamp {
 /// The render layer resolves links by *path*: it holds the collected sources
 /// under their site-relative names and rewrites a `.md` href to the page that
 /// source became. An `id:` reference is not a path in any coordinate system it
-/// can see, so it used to reach the render untouched and ship as a dead
-/// `href="id:…"`. Collection answers the question instead, because collection
-/// is the layer holding a registry — and, under a [mount](crate::mount), the
-/// registries of every peer whose pages share the site.
+/// can see, so left alone it would ship as a dead `href="id:…"`. Collection
+/// answers the question instead, because collection is the layer holding a
+/// registry — and, under a [mount](crate::mount), the registries of every peer
+/// whose pages share the site.
 ///
 /// `workspace` is the qualifier of a foreign reference (`id:notes/ajp7eq`) and
 /// `None` for a local one. The answer is a **site-root-absolute source path**,
@@ -83,8 +83,7 @@ pub trait IdLinks {
     fn resolve(&self, workspace: Option<&str>, id: &str) -> Option<String>;
 }
 
-/// An answer to nothing — every id-form link is left as written, which is what
-/// every site collected before the question was asked got.
+/// An answer to nothing — every id-form link is left as written.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NoIdLinks;
 
@@ -189,8 +188,7 @@ pub struct CollectOptions<'a> {
     /// page is. A page's body may embed a payload whose sidecar the plan did
     /// not admit; when that sidecar declares who the file is for under this
     /// field, the site is not among them and the bytes stay home. A sidecar
-    /// that declares nothing is carried by the page that embeds it, as every
-    /// attachment written before sidecars could say who they were for is.
+    /// that declares nothing is carried by the page that embeds it.
     pub gate_field: &'a str,
     /// Top-level frontmatter keys removed from the collected source.
     ///
@@ -242,12 +240,11 @@ pub struct CollectOptions<'a> {
     /// root document, the same one the plan was walked from.
     ///
     /// Naming it is what lets the collected site carry
-    /// [`CollectedSite::outline`], and therefore what lets the render layer build
-    /// a nav from the relation this workspace *configures* rather than from one
-    /// dialect's `contents:`/`part_of:` spelling. `None` collects no outline,
-    /// and the nav falls back to those strings — which is what every site
-    /// published before this got, and correct for the vaults that spell their
-    /// spine that way.
+    /// [`CollectedSite::outline`], and therefore what lets the render layer
+    /// build a nav from the relation this workspace *configures* rather than
+    /// from one dialect's `contents:`/`part_of:` spelling. `None` collects no
+    /// outline, and the nav falls back to those strings — correct for the
+    /// vaults that spell their spine that way.
     ///
     /// It costs one more walk of the reachable set. Inside a read scope that is
     /// a walk of prov's memo rather than of the disk.
@@ -291,7 +288,7 @@ pub struct CollectOptions<'a> {
 ///
 /// When the site declares no `index:`, **no source is flagged as the index**,
 /// and the render layer synthesizes a front page from the entries. The
-/// alternative — promoting whichever document sorted first — is what made a
+/// alternative — promoting whichever document sorted first — would make a
 /// site's front page, and through [`SourceFile::is_index`] its published
 /// identity, depend on traversal order.
 pub async fn collect_site<FS: Storage + Clone, Id, Ix: IdIndex>(
@@ -339,7 +336,7 @@ pub async fn collect_site<FS: Storage + Clone, Id, Ix: IdIndex>(
             // anchor. Ship it anyway — a site whose front page was never
             // uploaded serves a 404 at its own root.
             //
-            // `site_plan` has already confirmed the gate admits it, which is the
+            // The plan has already confirmed the gate admits it, which is the
             // check that matters; appending here cannot widen what leaves.
             if let Some(index) = plan.index.as_deref()
                 && !docs.iter().any(|(path, _)| path == index)
@@ -362,8 +359,8 @@ pub async fn collect_site<FS: Storage + Clone, Id, Ix: IdIndex>(
 /// that directory, so serving it anywhere else breaks every one of them.
 ///
 /// A site fronted by a covered directory anchors at the directory itself, which
-/// is the rebasing `cover` was already doing for the files the manifest
-/// claims. Naming it once here is what makes the documents and the assets agree.
+/// is the rebasing `cover` does for the files the manifest claims. Naming it
+/// once here is what makes the documents and the assets agree.
 pub fn anchor_of(plan: &SitePlan) -> PathBuf {
     // An audience's own page fronts the site from wherever the vocabulary
     // keeps it (`vocab/family.md`), and it links out the way any document
@@ -388,7 +385,7 @@ pub fn anchor_of(plan: &SitePlan) -> PathBuf {
 ///
 /// A path outside the anchor is left alone rather than forced under it: it has
 /// no site-relative name to be given, and inventing one (`../notes/x.html`)
-/// would be a path no object store can hold. It publishes where it always did.
+/// would be a path no object store can hold.
 pub fn rebase(path: &Path, anchor: &Path) -> PathBuf {
     if anchor.as_os_str().is_empty() {
         return path.to_path_buf();
@@ -864,15 +861,13 @@ async fn collect_documents_owning<FS: Storage + Clone, Id, Ix: IdIndex>(
             let is_root = *is_root;
             let (parsed, prose) = gathered?;
 
-            // An attachment sidecar is a node like any other — it has a title, a
-            // place in the tree, an audience of its own — and it publishes as one:
-            // a page the renderer fills with the payload (`plates_render::
+            // An attachment sidecar is a node like any other — it has a title,
+            // a place in the tree, an audience of its own — and it publishes as
+            // one: a page the renderer fills with the payload (`plates_render::
             // attachment`), listed by its parent, walked by the pager, and the
             // payload itself shipped beside it as an attachment at the sibling
-            // path the sidecar declares. A sidecar reaches a plan by declaring the
-            // audience itself, or under a `*` audience; before this it was skipped
-            // outright, and its payload reached a site only by way of a body
-            // reference in some other page.
+            // path the sidecar declares. A sidecar reaches a plan by declaring
+            // the audience itself, or under a `*` audience.
             if parsed.is_attachment()
                 && let Some(content) = parsed.content_attr()
             {
@@ -1123,13 +1118,12 @@ async fn collect_documents_owning<FS: Storage + Clone, Id, Ix: IdIndex>(
                 if !seen_attachments.insert(canonical.clone()) {
                     continue;
                 }
-                // A referenced file is a node when a sidecar describes it, and a
-                // node the plan did not admit is treated as a linked page the plan
-                // did not admit is: not published, and the reference to it marked
-                // rather than left to 404. Only a sidecar that *says* who the file
-                // is for is refused — one that declares nothing under the gate's
-                // field is carried by the page that embeds it, which is every
-                // attachment made before a sidecar could say.
+                // A referenced file is a node when a sidecar describes it, and
+                // a node the plan did not admit is treated as a linked page the
+                // plan did not admit is: not published, and the reference to it
+                // marked rather than left to 404. Only a sidecar that *says*
+                // who the file is for is refused — one that declares nothing
+                // under the gate's field is carried by the page that embeds it.
                 if let Some(sidecar) = describing_sidecar(ws, Path::new(&canonical)).await
                     && !page_paths.contains(sidecar.path.as_path())
                     && sidecar.declares(opts.gate_field)
@@ -1218,12 +1212,11 @@ async fn gather<FS: Storage + Clone, Id, Ix: IdIndex>(
     pages: &HashSet<&Path>,
     path_by_id: &HashMap<&str, &Path>,
 ) -> Vec<Result<(prov::Document, Result<Prose>)>> {
-    // Through the graph, not `read_document`: inside the read scope
-    // `collect_all` holds, each document was already read and parsed by the
-    // walk that decided it belongs here, and prov's memo remembers the
-    // *parsed* form. Reading it again by hand — which is what this used to
-    // do — bought a second `Document::parse` of every published document,
-    // and a third, fourth, … for every site after the first.
+    // Through the graph, not `read_document`: inside the read scope the caller
+    // holds, each document was already read and parsed by the walk that decided
+    // it belongs here, and prov's memo remembers the *parsed* form. Reading it
+    // again by hand would buy a second `Document::parse` of every published
+    // document, and another for every site after the first.
     let mut read = Vec::with_capacity(docs.len());
     for (path, _) in docs {
         read.push(
@@ -1344,12 +1337,11 @@ fn scan_references(doc: &Path, body: &str) -> Option<prov::link::BodyScan> {
 /// `.htm` → `.html`).
 ///
 /// The extension is load-bearing rather than cosmetic: `plates_render` reads a
-/// body's format off it — so flattening every source to `.md`, as this did when
-/// markdown was the only grammar, would hand the renderer a Djot body and tell
-/// it to parse it as Markdown.
+/// body's format off it — so flattening every source to `.md` would hand the
+/// renderer a Djot body and tell it to parse it as Markdown.
 ///
 /// Named once because two things depend on giving one document one name: the
-/// source it is collected as, and every [`SourceFile::backlinks`] entry that
+/// source it is collected as, and every [`SourceFile::inbound`] entry that
 /// points at it. A second spelling of this rule is a link that resolves in one
 /// place and not the other.
 pub(crate) fn collected_source_path(path: &Path, anchor: &Path) -> String {
@@ -1457,8 +1449,8 @@ fn relation_name(site: &prov::LinkSite) -> Option<String> {
 ///
 /// prov materializes the tree through the relation the workspace *configures*
 /// (`spanning:`), which is the whole point of asking it rather than reading
-/// `contents:` here: a vault that names some other relation as its spine has
-/// always had a hierarchy, and it was the layer above that could not see it.
+/// `contents:` here: a vault that names some other relation as its spine has a
+/// hierarchy too, which a layer reading `contents:` could not see.
 ///
 /// The whole tree is kept, unpruned — nodes for documents this site does not
 /// publish included. Pruning is the render layer's, and it needs the interior
@@ -1600,11 +1592,10 @@ pub fn declared_dest(meta: &prov::meta::Value) -> Option<String> {
 /// Record that `path` publishes at `dest`, refusing a destination another
 /// document in this site has already claimed.
 ///
-/// Loudly, and naming both documents, because the alternative is what used to
-/// happen: two documents resolving to one object key, one of them silently
-/// overwriting the other in a published namespace and in a local build alike,
-/// with nothing to say which one won. A `serve_at:` makes that reachable on
-/// purpose rather than by an accident of sanitization, so it is now an error at
+/// Loudly, and naming both documents, because the alternative is two documents
+/// resolving to one object key, one of them silently overwriting the other in a
+/// published namespace and in a local build alike, with nothing to say which
+/// one won. A `serve_at:` makes that reachable on purpose, so it is an error at
 /// the point the claim is made — before anything is uploaded.
 fn claim_dest(claimed: &mut HashMap<String, PathBuf>, dest: &str, path: &Path) -> Result<()> {
     match claimed.get(dest) {
@@ -1691,11 +1682,14 @@ fn rebased_dest(opts: &CollectOptions<'_>, canonical: &str, anchor: &Path) -> St
     )
 }
 
+/// The file at workspace-relative `canonical`, as an [`Attachment`] under its
+/// site coordinates.
+///
 /// The two coordinates coincide for a site anchored at the vault root: a body
 /// pointing at `img/scan.jpg` means the site should serve it at `img/scan.jpg`.
 /// They part company under an anchor — `www/logo.png` is served at `logo.png` —
-/// which is the same rebasing a covered directory has always had. See [`weigh`],
-/// which this defers to.
+/// which is the same rebasing a covered directory gets. See [`weigh`], which
+/// this defers to.
 async fn weigh_attachment<FS: Storage + Clone, Id, Ix: IdIndex>(
     ws: &Workspace<FS, Id, Ix>,
     opts: &CollectOptions<'_>,
@@ -1730,16 +1724,16 @@ async fn weigh_attachment<FS: Storage + Clone, Id, Ix: IdIndex>(
 /// asked whether this workspace has it somewhere else
 /// ([`DigestMemo::elsewhere`]) — a photograph a phone left in the cloud — and
 /// one it describes is collected exactly as a recalled file is: its digest, its
-/// length, no bytes. Skipping it instead is what used to make a publish from
-/// such a device prune the photograph from a site it was still part of. The
-/// order is the point: the stat comes first, so a file that is here is always
-/// weighed from the disk, whatever the memo believes.
+/// length, no bytes. Skipping it instead would make a publish from such a
+/// device prune the photograph from a site it is still part of. The order is
+/// the point: the stat comes first, so a file that is here is always weighed
+/// from the disk, whatever the memo believes.
 ///
 /// `None` for a file that is neither here nor described as elsewhere, or that
 /// cannot be stat'ed or read for any reason other than its absence — the caller
-/// skips it, as it always has. A stat that *fails*, rather than finding
-/// nothing, is not a question about where the file is, and an answer from the
-/// memo would paper over a disk that is refusing to say.
+/// skips it. A stat that *fails*, rather than finding nothing, is not a
+/// question about where the file is, and an answer from the memo would paper
+/// over a disk that is refusing to say.
 async fn weigh<FS: Storage + Clone, Id, Ix: IdIndex>(
     ws: &Workspace<FS, Id, Ix>,
     opts: &CollectOptions<'_>,
@@ -1934,9 +1928,9 @@ fn runs_outside<'a>(body: &'a str, spans: &[std::ops::Range<usize>]) -> Vec<&'a 
 /// for the island. Nothing in prov's API separates them, so they are told apart
 /// by how the span opens — markdown raw HTML opens on `<`, djot raw carries an
 /// `=format` marker on its fence (`` ```=html ``) or after its verbatim span
-/// (`` `…`{=html} ``), and every code node is a bare fence, a bare backtick run,
-/// or an indented line. A misjudgement here can only re-admit a span the scan
-/// used to read anyway, never hide one.
+/// (`` `…`{=html} ``), and every code node is a bare fence, a bare backtick
+/// run, or an indented line. A misjudgement here can only admit a span of code
+/// to the scan, never hide an island from it.
 fn is_raw_html_span(body: &str, span: &std::ops::Range<usize>) -> bool {
     let text = &body[span.clone()];
     let after_fence = text.trim_start_matches(['`', '~']);
@@ -1950,7 +1944,7 @@ fn is_raw_html_span(body: &str, span: &std::ops::Range<usize>) -> bool {
 ///
 /// Code-aware, which is the contract that matters: a `(img/a.png)` shown inside
 /// a fenced block or an inline code span is documentation, not a reference, and
-/// shipping the file it names was a bug. `twig` draws the line — through
+/// the file it names is not to ship. `twig` draws the line — through
 /// [`prov::link::scan_body`], whose links are the wikilinks and the parsed
 /// markdown/djot links, and whose code spans mask the two scans prov has no
 /// equivalent of.
@@ -1960,10 +1954,10 @@ fn is_raw_html_span(body: &str, span: &std::ops::Range<usize>) -> bool {
 /// commonest attachment there is; and no parser reports HTML attributes, so an
 /// `<img src="…">` island — the whole reason an HTML body needs nothing added
 /// here — is found by looking for the attribute. Both are held to the code mask
-/// instead, which is where grammar-blindness was actually costing something.
+/// instead.
 ///
 /// An HTML body has no code mask (twig reports no code nodes for it) and no
-/// parsed links, so it is scanned whole, exactly as before.
+/// parsed links, so it is scanned whole.
 ///
 /// `scan` is `body`'s links and code, from the one parse both are read off.
 fn extract_local_file_refs(body: &str, scan: &prov::link::BodyScan) -> Vec<String> {
@@ -2108,10 +2102,8 @@ mod tests {
         assert!(refs.contains(&"notes/x.md".to_string())); // .md filtered later in caller
     }
 
-    /// The bug this scan was code-blind to: a document *about* markup names
-    /// files it does not reference, and publishing them shipped bytes nobody
-    /// asked for. The reference beside the fence still has to survive, or the
-    /// fix would be a worse bug than the one it replaces.
+    /// A document *about* markup names files it does not reference, and they
+    /// are not shipped. The reference beside the fence still is.
     #[test]
     fn refs_inside_code_are_documentation_not_references() {
         let md = "```\n![x](img/fenced.png)\n<img src=\"fenced.jpg\">\n```\n\n\
@@ -2137,8 +2129,8 @@ mod tests {
         assert!(refs.contains(&"block.jpg".to_string()), "{refs:?}");
     }
 
-    /// An HTML body has no fences to be blind to, and twig reports no code nodes
-    /// for it — so the attribute scan reads the whole thing, as it always did.
+    /// An HTML body has no fences to be blind to, and twig reports no code
+    /// nodes for it — so the attribute scan reads the whole thing.
     #[test]
     fn an_html_body_is_still_scanned_whole() {
         let html = "<img src=\"a.png\"><a href=\"b.pdf\">x</a>\
@@ -3185,8 +3177,7 @@ mod tests {
     /// A page's reference to a file is judged the way its link to a page is.
     /// Three pictures embedded by one public page: one whose sidecar says
     /// `family` is withheld and named; one whose sidecar says nothing is
-    /// carried by the page, as every attachment made before a sidecar could
-    /// say is; one with no sidecar at all is carried too.
+    /// carried by the page; one with no sidecar at all is carried too.
     #[test]
     fn a_file_whose_sidecar_names_another_audience_is_withheld() {
         let fs = prov::InMemoryFs::default();
@@ -3421,8 +3412,7 @@ mod tests {
         assert!(memo.remembered.borrow().is_empty());
     }
 
-    /// The same absent file, and a memo with nothing to say about it: skipped,
-    /// as every missing file always was.
+    /// The same absent file, and a memo with nothing to say about it: skipped.
     #[test]
     fn an_absent_file_the_memo_does_not_know_is_still_skipped() {
         let ws = vault(&[("index.md", "---\ntitle: Home\n---\n![a](img/a.png)\n")]);
@@ -3536,10 +3526,10 @@ mod tests {
         assert!(site.outline.is_empty());
     }
 
-    /// An `id:` link in prose used to ship as a dead `href="id:…"`. With a
-    /// registry to answer from it lands on the page the id names, in the
-    /// coordinates the render resolves — site-root-absolute, rebased onto the
-    /// anchor — with the locator and the wrapper kept.
+    /// An `id:` link in prose, with a registry to answer from, lands on the
+    /// page the id names, in the coordinates the render resolves —
+    /// site-root-absolute, rebased onto the anchor — with the locator and the
+    /// wrapper kept.
     #[test]
     fn id_links_land_on_their_pages_in_site_coordinates() {
         let ws = vault(&[

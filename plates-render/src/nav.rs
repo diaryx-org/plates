@@ -16,24 +16,18 @@
 //!
 //! With no outline supplied the nav falls back to each page's
 //! `contents_links`/`parent_link`, which is the diaryx spelling resolved at
-//! parse time. That is a *fallback*, not the second half of a policy: it keeps a
-//! caller that has only sources — a preview, a test, an edge worker handed
-//! nothing else — rendering the nav it always did.
+//! parse time. That is a *fallback*, not the second half of a policy: it keeps
+//! a caller that has only sources — a preview, a test, an edge worker handed
+//! nothing else — rendering a nav.
 //!
 //! # Why the site is a forest, not a tree
 //!
-//! This module used to root the nav at the one page with `is_root` and descend
-//! only `contents_links`, which was sound while audience visibility was
-//! inherited: the visible set was then always a connected subtree containing the
-//! workspace root.
-//!
-//! Visibility is now explicit-only — a document is visible to exactly the
-//! audiences it declares, and an undeclared one is private — the gate is the
-//! caller's to declare. A render set is therefore an *arbitrary
-//! subset* of the containment tree: a published entry whose parent is private is
-//! the normal case, not the edge case. Descending from a single root left every
-//! such entry with a URL, a sitemap row and a feed item, but no place in the
-//! sidebar.
+//! Visibility is explicit-only: a document is visible to exactly the audiences
+//! it declares, and an undeclared one is private. A render set is therefore an
+//! *arbitrary subset* of the containment tree, and a published entry whose
+//! parent is private is the normal case, not the edge case. Descending from the
+//! one page with `is_root` would leave every such entry with a URL, a sitemap
+//! row and a feed item, but no place in the sidebar.
 //!
 //! So containment survives where it survives — a visible parent still nests its
 //! visible children — and every page the walk cannot reach becomes a root of its
@@ -48,9 +42,8 @@ use crate::types::{NavLink, OutlineNode, PublishedPage, SiteNavNode, SiteNavigat
 /// How deep the nav renders before it stops descending.
 ///
 /// Not a safety bound — a page is placed at most once (tracked in `placed`), so
-/// a containment cycle cannot loop this walk. It is a readability bound
-/// on a sidebar, raised from the 3 the single-rooted tree used because a forest
-/// hangs its roots one level lower.
+/// a containment cycle cannot loop this walk. It is a readability bound on a
+/// sidebar.
 const MAX_NAV_DEPTH: usize = 6;
 
 /// Build a site navigation tree from all published pages.
@@ -109,8 +102,7 @@ pub fn build_site_nav_tree(pages: &[PublishedPage], outline: &[OutlineNode]) -> 
     //    never listed it (a one-sided link), a page below a `hide_from_nav`
     //    container, or a member of a cycle the walk entered elsewhere. Listing
     //    it flat is worse than nesting it and better than dropping it: a
-    //    published page missing from its own site's nav is the failure this
-    //    rewrite exists to end.
+    //    published page must not be missing from its own site's nav.
     for page in pages {
         if page.hide_from_nav || placed.contains(page.dest_filename.as_str()) {
             continue;
@@ -162,8 +154,6 @@ pub struct OutlineEdge<'o> {
 /// path. A node it refuses is no edge and no nav entry — the gate held it back,
 /// or the view scoped it out — so what hung below it hoists to the nearest
 /// ancestor the site *does* publish, and to nothing at all when there is none.
-/// That is the placement a dropped `part_of` used to produce, arrived at from
-/// the archive's side instead of the document's.
 ///
 /// Public, and shared, because a site answers "what contains what" twice from
 /// one outline: the nav tree below, and the `parent`/`children`/`breadcrumbs` a
@@ -282,9 +272,7 @@ impl<'p> Containment<'p> {
     /// An outline node naming a document the site does not publish is not a nav
     /// entry — it was held back by the gate, or scoped out by the view — so its
     /// published descendants hoist to the nearest ancestor that *is* published,
-    /// and to the forest when there is none. That is the same placement a
-    /// dropped `part_of` used to produce, arrived at from the archive's side
-    /// instead of the document's.
+    /// and to the forest when there is none.
     fn from_outline(pages: &'p [PublishedPage], outline: &'p [OutlineNode]) -> Self {
         // Keyed by source path, since that is what an outline node names. First
         // claim wins: a synthesized front page carries a source path it never
@@ -940,8 +928,8 @@ mod tests {
         }
     }
 
-    /// A `contents`/`part_of` cycle terminates and still places each page once —
-    /// the `placed` set does the work a depth cap used to.
+    /// A `contents`/`part_of` cycle terminates and still places each page once
+    /// — the `placed` set is what ends the walk, not the depth cap.
     #[test]
     fn a_containment_cycle_terminates() {
         let pages = vec![

@@ -124,12 +124,11 @@ pub enum Error {
 
     /// Two documents in one site claim the same published destination.
     ///
-    /// Loud, and naming both, because the alternative is what used to happen:
-    /// two documents resolving to one object key, one silently overwriting the
-    /// other in the published namespace and in a local build alike, with
-    /// nothing to say which one won. A `serve_at:` makes that reachable on
-    /// purpose rather than by an accident of sanitization, so it is refused at
-    /// the point the claim is made — before anything is written.
+    /// Loud, and naming both, because the alternative is two documents
+    /// resolving to one object key, one silently overwriting the other in the
+    /// published namespace and in a local build alike, with nothing to say
+    /// which one won. A `serve_at:` makes that reachable on purpose, so it is
+    /// refused at the point the claim is made — before anything is written.
     #[error("{first} and {second} both publish at {dest:?}")]
     DestinationClaimedTwice {
         /// The published destination both documents want.

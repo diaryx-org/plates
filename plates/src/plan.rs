@@ -80,10 +80,10 @@ pub async fn plan_site<FS: Storage + Clone, Id, Ix: IdIndex>(
         })?;
 
     // Whether the own page may front the site. Not when the archive's root is
-    // already shared with this audience: a vault whose root its readers can
-    // see opens where it always did. And not as a draft — the own page is
-    // outside the gate, admitted by what it is rather than by what it says, so
-    // the hold the gate applies never saw it.
+    // already shared with this audience: a vault whose root its readers can see
+    // opens there. And not as a draft — the own page is outside the gate,
+    // admitted by what it is rather than by what it says, so the hold the gate
+    // applies never saw it.
     let root_shared = export.entries.iter().any(|doc| doc.path == root_doc)
         || export.outside_view.iter().any(|path| path == root_doc);
     let fronting = match own_page {

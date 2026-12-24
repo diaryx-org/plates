@@ -109,9 +109,8 @@ pub struct CollectedSite {
     /// What the render layer builds a site's navigation from
     /// (`plates_render::site::SiteOptions::outline`). It is materialized here
     /// because reading a workspace's `spanning:` needs a workspace, and the
-    /// renderer has none — which is exactly why the nav used to re-derive
-    /// containment from `contents:`/`part_of:` strings and got a vault that
-    /// spells its spine some other way wrong.
+    /// renderer has none: containment re-derived from `contents:`/`part_of:`
+    /// strings is wrong for a vault that spells its spine some other way.
     ///
     /// Empty when the caller named no
     /// [`CollectOptions::spanning_root`](crate::CollectOptions::spanning_root),

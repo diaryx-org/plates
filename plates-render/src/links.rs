@@ -261,7 +261,7 @@ fn rewrite_document_links(
         result.push_str(&remaining[..tag_start]);
         let after = &remaining[tag_start..];
 
-        // Find the end of the opening tag. comrak escapes `>` inside attribute
+        // Find the end of the opening tag. twig escapes `>` inside attribute
         // values, so the first `>` reliably closes the tag.
         let Some(gt) = after.find('>') else {
             result.push_str(after);
@@ -347,14 +347,14 @@ fn extract_href(open_tag: &str) -> Option<&str> {
 /// links `.dj` and `.html` pages the same way it links `.md` ones, and each of
 /// them is rewritten to its published `.html` destination.
 ///
-/// The suffix is split off **before** the extension test, and returned so it can
-/// be put back on the rewritten href. Testing the whole value meant a link to a
-/// heading — `about/index.md#projects`, which is how one page points at a
-/// section of another — had the extension `md#projects`, matched no content
-/// format, and was left as a `.md` href pointing at a file the site does not
-/// publish. It rides along unchanged rather than being re-resolved: a fragment
-/// names something inside the target document, which is the same fragment
-/// whatever the target's published filename turns out to be.
+/// The suffix is split off **before** the extension test, and returned so it
+/// can be put back on the rewritten href. Tested whole, a link to a heading —
+/// `about/index.md#projects`, which is how one page points at a section of
+/// another — has the extension `md#projects`, which matches no content format,
+/// and would stay a `.md` href pointing at a file the site does not publish. It
+/// rides along unchanged rather than being re-resolved: a fragment names
+/// something inside the target document, which is the same fragment whatever
+/// the target's published filename turns out to be.
 fn document_link_canonical<'h>(
     raw_href: &'h str,
     current_relative: &Path,
@@ -409,13 +409,12 @@ fn replace_href(open_tag: &str, new_value: &str) -> String {
 /// root is what it already means).
 ///
 /// So a leading slash always means the *vault* root here, never the domain
-/// root. That is what a vault writes — this repo's own `config.yaml` sets
-/// `references: path_style: root`, so prov generates vault-root-absolute paths
-/// as the ordinary spelling of a link — and the costs are not symmetric: **an
-/// author who means the domain root can write a full URL**, which
-/// [`absolutize_html`] and this function both leave alone, while an author who
-/// means a vault path would have no way to say so. That escape hatch is the
-/// documented way to point outside the site.
+/// root. That is what a vault writes — under `references: path_style: root`
+/// prov generates vault-root-absolute paths as the ordinary spelling of a link
+/// — and the costs are not symmetric: **an author who means the domain root can
+/// write a full URL**, which [`absolutize_html`] and this function both leave
+/// alone, while an author who means a vault path would have no way to say so.
+/// That escape hatch is the documented way to point outside the site.
 ///
 /// This runs on rendered HTML, so by the time it sees a tag the document links
 /// in it are relative already — [`rewrite_document_links`] resolved them — and
@@ -502,8 +501,8 @@ pub fn absolutize_html(html: &str, dest_filename: &str, base_url: &str) -> Strin
         result.push_str(&remaining[..lt]);
         let after = &remaining[lt..];
 
-        // comrak escapes `>` inside attribute values, so the first `>` closes
-        // the tag — the same assumption `transform_links` makes above.
+        // twig escapes `>` inside attribute values, so the first `>` closes the
+        // tag — the same assumption `transform_links` makes above.
         let Some(gt) = after.find('>') else {
             result.push_str(after);
             return result;
@@ -612,9 +611,7 @@ fn has_scheme(value: &str) -> bool {
 }
 
 /// Sanitize a single path component for safe use in URLs. Keeps alphanumerics,
-/// spaces, dots, hyphens, and underscores; strips URL-unsafe characters. Mirrors
-/// the publish client's dest-name sanitization so links resolve to the stored
-/// filenames.
+/// spaces, dots, hyphens, and underscores; strips URL-unsafe characters.
 pub fn sanitize_path_component(s: &str) -> String {
     s.chars()
         .filter(|c| c.is_alphanumeric() || *c == ' ' || *c == '-' || *c == '_' || *c == '.')
@@ -725,10 +722,10 @@ mod tests {
         );
     }
 
-    /// A link to a heading of another page. The extension test used to run on
-    /// the whole href, so `about/index.md#projects` had the "extension"
-    /// `md#projects`, matched no content format, and was published as a `.md`
-    /// link to a file the site does not serve.
+    /// A link to a heading of another page. The extension test reads the path
+    /// alone: over the whole href, `about/index.md#projects` has the
+    /// "extension" `md#projects`, which matches no content format, and would be
+    /// published as a `.md` link to a file the site does not serve.
     #[test]
     fn transform_links_rewrites_a_link_carrying_a_fragment() {
         let workspace = Path::new("");
@@ -771,9 +768,9 @@ mod tests {
 
     #[test]
     fn transform_links_resolves_sanitized_target() {
-        // The link text references "First post!.md" but the stored/published key
-        // is the sanitized "First post.md" → "First post.html". The '!' must not
-        // leak into the href (regression for the sanitization-mismatch bug).
+        // The link text references "First post!.md" but the stored/published
+        // key is the sanitized "First post.md" → "First post.html". The '!'
+        // must not leak into the href.
         let workspace = Path::new("");
         let mut map = HashMap::new();
         map.insert(
