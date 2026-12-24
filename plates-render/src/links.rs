@@ -261,8 +261,10 @@ fn rewrite_document_links(
         result.push_str(&remaining[..tag_start]);
         let after = &remaining[tag_start..];
 
-        // Find the end of the opening tag. twig escapes `>` inside attribute
-        // values, so the first `>` reliably closes the tag.
+        // The first `>` is taken to close the opening tag. twig escapes one
+        // inside an attribute value it writes; raw HTML in a Markdown body
+        // passes through as written, so a `>` in a value there ends the tag
+        // early.
         let Some(gt) = after.find('>') else {
             result.push_str(after);
             remaining = "";
@@ -501,8 +503,8 @@ pub fn absolutize_html(html: &str, dest_filename: &str, base_url: &str) -> Strin
         result.push_str(&remaining[..lt]);
         let after = &remaining[lt..];
 
-        // twig escapes `>` inside attribute values, so the first `>` closes the
-        // tag — the same assumption `transform_links` makes above.
+        // The first `>` closes the tag — the same reading
+        // `rewrite_document_links` makes above.
         let Some(gt) = after.find('>') else {
             result.push_str(after);
             return result;
@@ -611,7 +613,9 @@ fn has_scheme(value: &str) -> bool {
 }
 
 /// Sanitize a single path component for safe use in URLs. Keeps alphanumerics,
-/// spaces, dots, hyphens, and underscores; strips URL-unsafe characters.
+/// spaces, dots, hyphens, and underscores; strips URL-unsafe characters. The
+/// one rule: `plates::collect` names its files through this too, so links
+/// resolve to the filenames it stored.
 pub fn sanitize_path_component(s: &str) -> String {
     s.chars()
         .filter(|c| c.is_alphanumeric() || *c == ' ' || *c == '-' || *c == '_' || *c == '.')
