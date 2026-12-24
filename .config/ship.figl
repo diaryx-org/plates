@@ -42,8 +42,9 @@ job
 > > name = Tests
 > > run = cargo test --workspace --all-features
 > *
-> > # A broken intra-doc link is a broken promise on docs.rs, so it fails here
-> > # rather than being discovered after a publish.
+> > # A comment that links to code names code that exists, private items
+> > # included. `doc = false` keeps the binary out of the workspace's docs, so
+> > # it is documented on its own, in a directory of its own.
 > > #
 > > # `-D warnings` reaches rustdoc's warnings and not Cargo's, and Cargo's
 > > # `output filename collision` is the one that matters here: two targets of
@@ -53,8 +54,9 @@ job
 > > id = docs
 > > name = Docs
 > > run = '''
-RUSTDOCFLAGS='-D warnings' cargo doc --workspace --all-features --no-deps 2>&1 |
+RUSTDOCFLAGS='-D warnings -A rustdoc::private_intra_doc_links' cargo doc --workspace --all-features --no-deps --document-private-items 2>&1 |
   awk '{ print } /output filename collision/ { collided = 1 } END { exit collided }'
+RUSTDOCFLAGS='-D warnings -A rustdoc::private_intra_doc_links' cargo doc -p plates-cli --bins --all-features --no-deps --document-private-items --target-dir target/doc-cli
 '''
 > *
 > > # `plates-render` promises to run in an edge worker. Nothing but a compiler
