@@ -21,6 +21,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 
+pub use plates_render::types::DEFAULT_LANG;
 use plates_render::{Arrangement, FrameDoc};
 use prov::{IdIndex, Storage, ViewSpec, Workspace};
 
@@ -82,11 +83,6 @@ pub struct SiteTheme {
     /// costs a site its existence to save it some styling.
     pub warnings: Vec<String>,
 }
-
-/// The language a site is assumed to be in when it does not say — the same
-/// default `plates_render` applies, restated here so a manifest always carries
-/// an answer.
-pub const DEFAULT_LANG: &str = "en";
 
 impl Default for SiteTheme {
     /// An untitled, unthemed site in the default language. Hand-written rather

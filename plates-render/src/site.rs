@@ -26,7 +26,8 @@ use crate::html::{HtmlRenderer, PageContext, SiteStyle};
 use crate::nav::{build_site_nav_tree, forest_roots, nav_for_page, neighbours, reading_order};
 use crate::shell::{ShellExtension, ShellTemplate};
 use crate::types::{
-    DateFields, Heading, LinkEdge, NavLink, OutlineNode, PageLayout, PublishedPage, SiteNavNode,
+    DEFAULT_LANG, DateFields, Heading, LinkEdge, NavLink, OutlineNode, PageLayout, PublishedPage,
+    SiteNavNode,
 };
 // Declared in `types` so that a caller that only *assembles* a header or footer
 // — `plates::theme` — does not have to enable `templating` to name it.
@@ -368,9 +369,6 @@ fn resolve_syntaxes(opts: &SiteOptions) -> ResolvedSyntaxes {
             .map(|(path, text)| (path.as_str(), text.as_str())),
     ))
 }
-
-/// The language a site is assumed to be in when its caller does not say.
-const DEFAULT_LANG: &str = "en";
 
 /// The result of rendering a site: the pages plus the static/supplementary
 /// assets (`style.css`, favicon, `sitemap.xml`, `robots.txt`, feeds).

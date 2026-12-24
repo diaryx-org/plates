@@ -12,6 +12,9 @@ use std::path::{Path, PathBuf};
 use prov::Value as YamlValue;
 use prov::views::Row;
 
+/// The language a site is assumed to be in when its caller does not say.
+pub const DEFAULT_LANG: &str = "en";
+
 /// Options for publishing.
 #[derive(Debug, Clone)]
 pub struct PublishOptions {

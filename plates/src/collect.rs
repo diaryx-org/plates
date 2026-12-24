@@ -1696,13 +1696,8 @@ async fn weigh_attachment<FS: Storage + Clone, Id, Ix: IdIndex>(
     canonical: &str,
     anchor: &Path,
 ) -> Option<Attachment> {
-    let source = PathBuf::from(canonical);
-    let dest_rel = format!(
-        "{}{}",
-        opts.mount,
-        rebase(&source, anchor).to_string_lossy().replace('\\', "/")
-    );
-    weigh(ws, opts, dest_rel, source).await
+    let dest_rel = rebased_dest(opts, canonical, anchor);
+    weigh(ws, opts, dest_rel, PathBuf::from(canonical)).await
 }
 
 /// Describe the file at workspace-relative `source`, to be published at
@@ -1844,10 +1839,9 @@ fn canonical_target(doc: &Path, target: &str, anchor: &Path) -> PathBuf {
     canonical
 }
 
-/// Sanitize each component of a relative path and set its extension. Mirrors
-/// the publish dest-filename sanitization (keep alphanumerics, spaces, `-`,
-/// `_`, `.`). Public so a caller shaping a destination of its own does not
-/// duplicate the rule.
+/// Sanitize each component of a relative path and set its extension, by the
+/// rule the render resolves links with
+/// ([`plates_render::sanitize_rel_path`]).
 ///
 /// This is the *source* key's shaping, and deliberately nothing more: it keeps
 /// the path it is given, whatever its stem. A document's **destination** is
@@ -1855,23 +1849,12 @@ fn canonical_target(doc: &Path, target: &str, anchor: &Path) -> PathBuf {
 /// a folder note publishes as its directory's `index.html` — and a caller
 /// after an address wants that one.
 pub fn sanitize_rel_path(rel: &Path, ext: &str) -> String {
-    let with_ext = rel.with_extension(ext);
-    let sanitized: PathBuf = with_ext
-        .components()
-        .map(|c| match c {
-            std::path::Component::Normal(s) => {
-                std::ffi::OsString::from(sanitize_component(&s.to_string_lossy()))
-            }
-            other => other.as_os_str().to_owned(),
-        })
-        .collect();
-    sanitized.to_string_lossy().into_owned()
+    plates_render::sanitize_rel_path(&rel.with_extension(ext).to_string_lossy())
 }
 
+/// [`plates_render::sanitize_path_component`], under this crate's name.
 pub fn sanitize_component(s: &str) -> String {
-    s.chars()
-        .filter(|c| c.is_alphanumeric() || *c == ' ' || *c == '-' || *c == '_' || *c == '.')
-        .collect()
+    plates_render::sanitize_path_component(s)
 }
 
 /// Whether a reference points at a local file (not external URL/anchor/scheme)
