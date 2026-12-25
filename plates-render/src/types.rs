@@ -8,6 +8,7 @@
 //! [`crate::appearance`].
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use prov::Value as YamlValue;
 use prov::views::Row;
@@ -492,7 +493,10 @@ pub struct SiteNavNode {
     /// hashes, so it can agree with the app that draws the same vault.
     pub source: String,
     /// Child nodes
-    pub children: Vec<SiteNavNode>,
+    ///
+    /// Shared, because every page has a tree of its own that differs from the
+    /// site's only along the path down to that page: the rest is one copy.
+    pub children: Arc<Vec<SiteNavNode>>,
 }
 
 /// Full site navigation context for a specific page.

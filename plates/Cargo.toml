@@ -37,6 +37,7 @@ thiserror = { workspace = true }
 rayon = { version = "1", optional = true }
 
 [features]
-# Gathers a site on every core. Off by default: the consumer chooses whether
+# Gathers a site on every core, and draws one there where `plates-render` is
+# asked to draw. Off by default: the consumer chooses whether
 # rayon's thread pool joins its process.
-parallel = ["dep:rayon", "prov/parallel"]
+parallel = ["dep:rayon", "prov/parallel", "plates-render/parallel"]

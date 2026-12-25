@@ -804,6 +804,7 @@ dependencies = [
  "fig",
  "indexmap",
  "prov",
+ "rayon",
  "serde_json",
  "syntect",
  "two-face",

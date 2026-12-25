@@ -857,6 +857,7 @@ mod tests {
     use super::*;
     use crate::types::{NavLink, PageLayout, SiteNavNode};
     use std::path::PathBuf;
+    use std::sync::Arc;
 
     fn make_page(dest: &str, title: &str, is_root: bool) -> PublishedPage {
         PublishedPage {
@@ -1255,7 +1256,7 @@ mod tests {
             is_ancestor_of_current: false,
             color: None,
             source: href.replace(".html", ".md"),
-            children,
+            children: Arc::new(children),
         }
     }
 
@@ -1278,9 +1279,9 @@ mod tests {
     /// page under `b.html`.
     fn rooted_nav_with(extra: usize) -> SiteNavigation {
         let mut nav = rooted_nav();
-        let c = &mut nav.tree[0].children[2];
+        let c = &mut Arc::make_mut(&mut nav.tree[0].children)[2];
         for i in 0..extra {
-            c.children.push(nav_node(&format!("c/{i}.html"), vec![]));
+            Arc::make_mut(&mut c.children).push(nav_node(&format!("c/{i}.html"), vec![]));
         }
         nav
     }
@@ -1404,10 +1405,10 @@ mod tests {
     #[test]
     fn the_current_sections_own_disclosure_is_open() {
         let mut nav = rooted_nav();
-        let root = &mut nav.tree[0];
-        root.children[1].children[0].is_current = false;
-        root.children[1].is_ancestor_of_current = false;
-        root.children[1].is_current = true;
+        let b = &mut Arc::make_mut(&mut nav.tree[0].children)[1];
+        Arc::make_mut(&mut b.children)[0].is_current = false;
+        b.is_ancestor_of_current = false;
+        b.is_current = true;
         let html = render_site_nav(&nav, "My Site", "");
         assert!(
             html.contains(

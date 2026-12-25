@@ -35,6 +35,7 @@
 //! once in the nav**, pinned by `every_page_appears_exactly_once` below.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use crate::links::sanitize_rel_path;
 use crate::types::{NavLink, OutlineNode, PublishedPage, SiteNavNode, SiteNavigation};
@@ -341,7 +342,7 @@ fn node_for(page: &PublishedPage, label: Option<&str>, children: Vec<SiteNavNode
         is_ancestor_of_current: false,
         color: page.color.clone(),
         source: source_key(&page.source_path),
-        children,
+        children: Arc::new(children),
     }
 }
 
@@ -398,35 +399,26 @@ pub fn nav_for_page(
     current_dest: &str,
     pages: &[PublishedPage],
 ) -> SiteNavigation {
-    // Deep-clone and mark current + ancestors
-    fn mark_current(nodes: &[SiteNavNode], target: &str) -> (Vec<SiteNavNode>, bool) {
-        let mut result = Vec::with_capacity(nodes.len());
-        let mut found = false;
-
-        for node in nodes {
-            let (children, child_found) = mark_current(&node.children, target);
+    // Rebuild the nodes on the path down to the page, marked, and share every
+    // subtree off it. `None` is a level the page is not under.
+    fn mark_current(nodes: &[SiteNavNode], target: &str) -> Option<Vec<SiteNavNode>> {
+        nodes.iter().enumerate().find_map(|(i, node)| {
             let is_current = node.href == target;
-            let is_ancestor = child_found;
-
-            if is_current || is_ancestor {
-                found = true;
+            let below = mark_current(&node.children, target);
+            if !is_current && below.is_none() {
+                return None;
             }
-
-            result.push(SiteNavNode {
-                title: node.title.clone(),
-                href: node.href.clone(),
-                is_current,
-                is_ancestor_of_current: is_ancestor,
-                color: node.color.clone(),
-                source: node.source.clone(),
-                children,
-            });
-        }
-
-        (result, found)
+            let mut marked = nodes.to_vec();
+            marked[i].is_current = is_current;
+            if let Some(children) = below {
+                marked[i].is_ancestor_of_current = true;
+                marked[i].children = Arc::new(children);
+            }
+            Some(marked)
+        })
     }
 
-    let (marked_tree, _) = mark_current(tree, current_dest);
+    let marked_tree = mark_current(tree, current_dest).unwrap_or_else(|| tree.to_vec());
 
     // The trail down to the page, read off the tree the sidebar is showing.
     let mut breadcrumbs = Vec::new();

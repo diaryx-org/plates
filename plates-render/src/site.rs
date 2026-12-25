@@ -9,6 +9,7 @@
 //! Each source is parsed in its own grammar, which [`crate::body`] reads off the
 //! path's extension. A site is not required to be all one format.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -23,7 +24,7 @@ use serde_json::Value as JsonValue;
 use crate::dates;
 
 use crate::html::{HtmlRenderer, PageContext, SiteStyle};
-use crate::nav::{build_site_nav_tree, forest_roots, nav_for_page, neighbours, reading_order};
+use crate::nav::{build_site_nav_tree, forest_roots, nav_for_page, reading_order};
 use crate::shell::{ShellExtension, ShellTemplate};
 use crate::types::{
     DEFAULT_LANG, DateFields, Heading, LinkEdge, NavLink, OutlineNode, PageLayout, PublishedPage,
@@ -96,6 +97,7 @@ pub struct RenderedPage {
 pub use crate::types::{Arrangement, Expression, Grain, serve_at_dest};
 
 /// Options controlling a site render.
+#[derive(Clone)]
 pub struct SiteOptions {
     /// Target audience (used for template `viewer_audience` variables).
     ///
@@ -426,21 +428,22 @@ pub struct SiteRender {
 pub fn build_pages(sources: &[SourceDoc], opts: &SiteOptions) -> Vec<PublishedPage> {
     #[cfg(feature = "syntax-highlighting")]
     let syntaxes = resolve_syntaxes(opts);
-    let (mut pages, mut prepared) = prepare(sources, opts);
+    let (mut pages, prepared) = prepare(sources, opts);
     // No front page is synthesized here, so the reading order is the forest's
     // own; `render_site` hangs it under the index first.
-    let tree = build_site_nav_tree(&pages, &opts.outline);
-    render_bodies(
-        &mut pages,
-        0,
-        sources,
+    let order = ReadingOrder::new(&build_site_nav_tree(&pages, &opts.outline));
+    let bodies = Bodies {
+        pages: &pages,
         opts,
-        &mut prepared,
-        &tree,
+        prepared: &prepared,
+        order: &order,
         #[cfg(feature = "syntax-highlighting")]
-        syntaxes.get(),
-        &mut Vec::new(),
-    );
+        syntaxes: syntaxes.get(),
+    };
+    let drawn = each_index(pages.len(), |i| bodies.draw(i));
+    for (page, body) in pages.iter_mut().zip(drawn) {
+        body.fill(page);
+    }
     pages
 }
 
@@ -460,11 +463,6 @@ struct Prepared {
     /// Each source's metadata block and body, parsed once; parallel to the
     /// sources.
     parsed: Vec<frontmatter::ParsedFile>,
-    /// Each source page's own half of the template context, parallel to the
-    /// sources. Filled by [`render_bodies`], which is where `headings` and
-    /// the page's neighbours join it, and read again by whatever renders
-    /// *against* the page afterwards — the site's header and footer.
-    values: Vec<serde_json::Map<String, JsonValue>>,
     /// Sanitized source path → its index in the sources, for drawing a node
     /// a page names in place ([`embed`]).
     by_path: HashMap<PathBuf, usize>,
@@ -512,7 +510,7 @@ fn prepare(sources: &[SourceDoc], opts: &SiteOptions) -> (Vec<PublishedPage>, Pr
     // never assembled. That is a property of *where* this is built, which is
     // why `a_template_cannot_reach_a_withheld_document` tests the shape of the
     // pipeline rather than a check inside it.
-    let collected = collect_context(sources, opts, &path_to_filename, &resolver);
+    let collected = collect_context(sources, &parsed, opts, &path_to_filename, &resolver);
 
     let pages = sources
         .iter()
@@ -526,66 +524,92 @@ fn prepare(sources: &[SourceDoc], opts: &SiteOptions) -> (Vec<PublishedPage>, Pr
             path_to_filename,
             collected,
             parsed,
-            values: Vec::new(),
             by_path,
         },
     )
 }
 
-/// Render every source's body into its page.
-///
-/// `pages` is the whole site — `sources` plus, at index `0` when `offset` is
-/// `1`, the front page [`render_site`] synthesized — and `tree` is the nav
-/// built over it, which is where a page's neighbours in reading order come
-/// from. A synthesized front page has no source and its body is already HTML,
-/// so it is skipped here.
-#[allow(clippy::too_many_arguments)]
-fn render_bodies(
-    pages: &mut [PublishedPage],
-    offset: usize,
-    sources: &[SourceDoc],
-    opts: &SiteOptions,
-    prepared: &mut Prepared,
-    tree: &[SiteNavNode],
-    #[cfg(feature = "syntax-highlighting")] syntaxes: &crate::syntax::Syntaxes,
-    reports: &mut Vec<String>,
-) {
-    let order = reading_order(tree);
-    for (i, s) in sources.iter().enumerate() {
-        if !drawn(opts, s) {
-            prepared.values.push(serde_json::Map::new());
-            continue;
-        }
-        let page = &mut pages[i + offset];
-        let (prev, next) = neighbours(&order, &page.dest_filename);
-        let site = Drawable {
-            sources,
-            parsed: &prepared.parsed,
-            by_path: &prepared.by_path,
-            path_to_filename: &prepared.path_to_filename,
-        };
-        let values = render_body(
-            page,
-            s,
-            &prepared.parsed[i],
-            opts,
-            &prepared.path_to_filename,
-            &prepared.collected,
-            &site,
-            (prev, next),
-            #[cfg(feature = "syntax-highlighting")]
-            syntaxes,
-            reports,
-        );
-        prepared.values.push(values);
+/// What every body of a site is rendered against.
+struct Bodies<'a> {
+    /// The source pages, parallel to [`Prepared::parsed`]: the front page
+    /// [`render_site`] synthesizes is not among them, since it has no source
+    /// and its body is already HTML.
+    pages: &'a [PublishedPage],
+    opts: &'a SiteOptions,
+    prepared: &'a Prepared,
+    /// The nav's reading order, where a page's neighbours come from.
+    order: &'a ReadingOrder,
+    #[cfg(feature = "syntax-highlighting")]
+    syntaxes: &'a crate::syntax::Syntaxes,
+}
+
+/// One page's body, drawn.
+#[derive(Default)]
+struct DrawnBody {
+    html: String,
+    markdown: String,
+    headings: Vec<Heading>,
+    /// The page's own half of the template context, with `headings` and its
+    /// neighbours in it: what the site's header and footer are rendered
+    /// against.
+    values: serde_json::Map<String, JsonValue>,
+    /// What the body's template had to say, for
+    /// [`SiteRender::body_template_errors`].
+    reports: Vec<String>,
+}
+
+impl DrawnBody {
+    /// Put the body in its page, and give back what is not the page's.
+    fn fill(self, page: &mut PublishedPage) -> (serde_json::Map<String, JsonValue>, Vec<String>) {
+        page.rendered_body = self.html;
+        page.markdown_body = self.markdown;
+        page.headings = self.headings;
+        (self.values, self.reports)
     }
 }
 
-/// Whether `opts` asks for `source`'s page to be drawn ([`SiteOptions::draw`]).
-fn drawn(opts: &SiteOptions, source: &SourceDoc) -> bool {
-    opts.draw
-        .as_ref()
-        .is_none_or(|draw| draw.contains(&source.path))
+/// The nav's [`reading_order`], and where each page stands in it.
+struct ReadingOrder {
+    links: Vec<NavLink>,
+    at: HashMap<String, usize>,
+}
+
+impl ReadingOrder {
+    fn new(tree: &[SiteNavNode]) -> Self {
+        let links = reading_order(tree);
+        let at = links
+            .iter()
+            .enumerate()
+            .map(|(i, link)| (link.href.clone(), i))
+            .collect();
+        Self { links, at }
+    }
+
+    /// The page before and after `dest`, as [`neighbours`](crate::nav::neighbours)
+    /// answers it, without walking the order for every page.
+    fn neighbours(&self, dest: &str) -> (Option<&NavLink>, Option<&NavLink>) {
+        let Some(&at) = self.at.get(dest) else {
+            return (None, None);
+        };
+        (
+            at.checked_sub(1).and_then(|i| self.links.get(i)),
+            self.links.get(at + 1),
+        )
+    }
+}
+
+/// `work` done for each index below `n`, the answers in order: on every core
+/// where the `parallel` feature asks for it and there are threads to use.
+fn each_index<R: Send>(n: usize, work: impl Fn(usize) -> R + Sync + Send) -> Vec<R> {
+    #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
+    {
+        use rayon::prelude::*;
+        (0..n).into_par_iter().map(work).collect()
+    }
+    #[cfg(not(all(feature = "parallel", not(target_family = "wasm"))))]
+    {
+        (0..n).map(work).collect()
+    }
 }
 
 // ── The template context ────────────────────────────────────────────────────
@@ -641,6 +665,7 @@ struct Collected {
 /// the pages.
 fn collect_context(
     sources: &[SourceDoc],
+    parsed: &[frontmatter::ParsedFile],
     opts: &SiteOptions,
     path_to_filename: &HashMap<PathBuf, String>,
     resolver: &Resolver,
@@ -654,27 +679,25 @@ fn collect_context(
     // [`groups_of`].
     let mut meta_of: HashMap<PathBuf, YamlValue> = HashMap::new();
 
-    for (idx, s) in sources.iter().enumerate() {
+    for (idx, (s, file)) in sources.iter().zip(parsed).enumerate() {
         let key = PathBuf::from(links::sanitize_rel_path(&s.path));
-        let fm = frontmatter::parse_or_empty(&s.markdown)
-            .map(|parsed| parsed.frontmatter)
-            .unwrap_or_default();
+        let fm = &file.frontmatter;
 
-        let title = frontmatter::get_string(&fm, "title")
+        let title = frontmatter::get_string(fm, "title")
             .map(String::from)
             .unwrap_or_else(|| filename_to_title(&s.path));
         if s.is_root {
             root_title = Some(title.clone());
         }
 
-        let date = frontmatter::get_string(&fm, "date_of_document")
-            .or_else(|| opts.date_fields.created_in(&fm))
-            .or_else(|| opts.date_fields.updated_in(&fm))
+        let date = frontmatter::get_string(fm, "date_of_document")
+            .or_else(|| opts.date_fields.created_in(fm))
+            .or_else(|| opts.date_fields.updated_in(fm))
             .filter(|d| !d.is_empty())
             .map(String::from);
+        let meta = YamlValue::Mapping(fm.clone());
         let group_keys = group_labels(
-            opts.arrangement
-                .keys_of(Path::new(&s.path), &YamlValue::Mapping(fm.clone())),
+            opts.arrangement.keys_of(Path::new(&s.path), &meta),
             Path::new(&s.path),
             resolver,
         );
@@ -682,7 +705,7 @@ fn collect_context(
         // …unless the caller walked the archive's own spanning relation, which
         // is a better answer to the same question and is applied below.
         if opts.outline.is_empty()
-            && let Some(parent) = frontmatter::get_string(&fm, "part_of")
+            && let Some(parent) = frontmatter::get_string(fm, "part_of")
             && let Some(parent) = resolver.key(Path::new(&s.path), parent)
         {
             parent_of.insert(key.clone(), parent);
@@ -691,13 +714,13 @@ fn collect_context(
         let href = path_to_filename
             .get(&key)
             .cloned()
-            .unwrap_or_else(|| dest_for(&s.path, s.is_root, &fm));
+            .unwrap_or_else(|| dest_for(&s.path, s.is_root, fm));
 
         by_path.insert(
             key.clone(),
-            entry_value(&s.path, &title, &href, date, &fm, group_keys, s.is_root),
+            entry_value(&s.path, &title, &href, date, fm, group_keys, s.is_root),
         );
-        meta_of.insert(key.clone(), YamlValue::Mapping(fm.clone()));
+        meta_of.insert(key.clone(), meta);
 
         // Source order, `nav_order` overriding — the rule `crate::nav` sorts
         // siblings by, restated here so a template listing entries and a nav
@@ -776,7 +799,7 @@ fn collect_context(
     Collected {
         context: template::SiteContext::new(
             site,
-            entries.clone(),
+            entries,
             groups_of(&order, &meta_of, &by_path, &opts.arrangement, resolver),
         ),
         by_path,
@@ -960,7 +983,7 @@ fn groups_of(
 /// This page's own half of the context: what it is, what it contains, what
 /// contains it, and the trail from the root down to it.
 fn page_context_values(
-    s: &SourceDoc,
+    path: &Path,
     fm: &IndexMap<String, YamlValue>,
     collected: &Collected,
     contents_links: &[NavLink],
@@ -968,8 +991,8 @@ fn page_context_values(
     audience: Option<&str>,
 ) -> serde_json::Map<String, JsonValue> {
     let viewer: Vec<&str> = audience.into_iter().collect();
-    let mut values = template::page_values(fm, Path::new(&s.path), None, &viewer);
-    let key = PathBuf::from(links::sanitize_rel_path(&s.path));
+    let mut values = template::page_values(fm, path, None, &viewer);
+    let key = PathBuf::from(links::sanitize_rel_path(&path.to_string_lossy()));
 
     if let Some(entry) = collected.by_path.get(&key) {
         values.insert("page".into(), entry.clone());
@@ -1089,138 +1112,326 @@ fn breadcrumbs_of(from: &Path, collected: &Collected) -> Vec<JsonValue> {
 /// unless its author tagged it, and promoting whichever entry happened to sort
 /// first would make the site's front page depend on traversal order.
 pub fn render_site(sources: &[SourceDoc], opts: &SiteOptions) -> SiteRender {
+    PreparedSite::new(sources, Cow::Borrowed(opts)).render()
+}
+
+/// A site read and ready to draw, a page at a time.
+///
+/// Everything a page is drawn against that is the same for every page — each
+/// source's metadata, the nav, what a template can name, the compiled shells —
+/// worked out once. [`render_site`] is one of these drawn whole, so a page from
+/// [`draw`](Self::draw) is the page that render writes.
+///
+/// A caller showing one page after another, such as a reader in a browser,
+/// need not have every body to begin: metadata is all the preparation reads, so
+/// the sources may arrive as their metadata blocks alone, each to be completed
+/// with [`set_source`](Self::set_source) before its page is drawn.
+pub struct PreparedSite<'a> {
+    opts: Cow<'a, SiteOptions>,
     #[cfg(feature = "syntax-highlighting")]
-    let syntaxes = resolve_syntaxes(opts);
-    let mut body_template_errors = Vec::new();
-    let (mut pages, mut prepared) = prepare(sources, opts);
+    syntaxes: ResolvedSyntaxes,
+    /// Every page, bodies unrendered: the front page first when it was
+    /// synthesized, and then one per source.
+    pages: Vec<PublishedPage>,
+    synthesized: bool,
+    prepared: Prepared,
+    /// Where each destination is in `pages`.
+    by_dest: HashMap<String, usize>,
+    site_title: String,
+    front_title: String,
+    nav_tree: Vec<SiteNavNode>,
+    order: ReadingOrder,
+    renderer: HtmlRenderer,
+    /// The site's own shell, when it has one that compiles.
+    shell: Option<ShellTemplate>,
+    /// Every shell a page names, by that name; `None` where it was not carried
+    /// or would not compile.
+    page_shells: HashMap<String, Option<ShellTemplate>>,
+    template_error: Option<String>,
+    page_shell_errors: Vec<String>,
+}
 
-    // Read the site's name off an **authored** root, before synthesis can add
-    // one. A synthesized front page is named *after* the site, so asking it
-    // what the site is called only returns the placeholder back, and would
-    // title every page of a rootless site "… - Index".
-    let site_title = opts
-        .site_title
-        .clone()
-        .or_else(|| pages.iter().find(|p| p.is_root).map(|p| p.title.clone()))
-        .unwrap_or_else(|| DEFAULT_SITE_TITLE.to_string());
+/// One page, as [`PreparedSite::draw`] draws it.
+pub struct DrawnPage {
+    /// The page.
+    pub page: RenderedPage,
+    /// What went wrong in its templates, on the terms of
+    /// [`SiteRender::body_template_errors`].
+    pub template_errors: Vec<String>,
+}
 
-    // Synthesized from metadata alone, which is all a front page lists — and
-    // before the bodies, because the nav hangs the forest under it and the
-    // bodies are rendered against that nav's reading order.
-    let synthesized =
-        !pages.iter().any(|p| p.is_root) && !pages.is_empty() && !opts.front_page_supplied;
-    if synthesized {
-        let index = synthesize_index(&pages, opts);
-        pages.insert(0, index);
-    }
-
-    let renderer = HtmlRenderer::with_style(opts.style.clone());
-    let nav_tree = build_site_nav_tree(&pages, &opts.outline);
-    render_bodies(
-        &mut pages,
-        usize::from(synthesized),
-        sources,
-        opts,
-        &mut prepared,
-        &nav_tree,
+impl<'a> PreparedSite<'a> {
+    /// Read `sources`' metadata and work out the site they make.
+    ///
+    /// `opts` is taken borrowed or owned; an owned one makes a site that can
+    /// outlive the call that prepared it. The sources are not kept.
+    pub fn new(sources: &[SourceDoc], opts: Cow<'a, SiteOptions>) -> Self {
         #[cfg(feature = "syntax-highlighting")]
-        syntaxes.get(),
-        &mut body_template_errors,
-    );
+        let syntaxes = resolve_syntaxes(&opts);
+        let (mut pages, prepared) = prepare(sources, &opts);
 
-    // Compiled once for the whole site, not once per page: a template's errors
-    // are about the template, and reporting them per page would say the same
-    // thing as many times as the vault has entries.
-    let extra_slots = opts
-        .shell_extension
-        .as_deref()
-        .map(ShellExtension::slots)
-        .unwrap_or_default();
-    let (template, template_error) = match opts.template.as_deref() {
-        None => (None, None),
-        Some(source) => match ShellTemplate::parse_with(source, extra_slots) {
-            Ok(compiled) => (Some(compiled), None),
-            Err(err) => (None, Some(err.to_string())),
-        },
-    };
+        // Read the site's name off an **authored** root, before synthesis can add
+        // one. A synthesized front page is named *after* the site, so asking it
+        // what the site is called only returns the placeholder back, and would
+        // title every page of a rootless site "… - Index".
+        let site_title = opts
+            .site_title
+            .clone()
+            .or_else(|| pages.iter().find(|p| p.is_root).map(|p| p.title.clone()))
+            .unwrap_or_else(|| DEFAULT_SITE_TITLE.to_string());
 
-    // Every shell a page named, compiled once per shell — not once per page
-    // that named it. A poster template shared by forty entries is one template,
-    // and a template that will not compile is one report.
-    let mut page_shell_errors: Vec<String> = Vec::new();
-    let mut page_templates: IndexMap<&str, Option<ShellTemplate>> = IndexMap::new();
-    for p in &pages {
-        let Some(key) = p.shell.as_deref() else {
-            continue;
-        };
-        if page_templates.contains_key(key) {
-            continue;
+        // Synthesized from metadata alone, which is all a front page lists — and
+        // before the bodies, because the nav hangs the forest under it and the
+        // bodies are rendered against that nav's reading order.
+        let synthesized =
+            !pages.iter().any(|p| p.is_root) && !pages.is_empty() && !opts.front_page_supplied;
+        if synthesized {
+            let index = synthesize_index(&pages, &opts);
+            pages.insert(0, index);
         }
-        let compiled = match opts.templates.get(key) {
-            None => {
-                page_shell_errors.push(format!(
-                    "{} asks for the shell {key:?}, which this site does not carry — \
-                     it is rendered in the site's own shell",
-                    p.source_path.display()
-                ));
-                None
-            }
+
+        let nav_tree = build_site_nav_tree(&pages, &opts.outline);
+        let order = ReadingOrder::new(&nav_tree);
+        let renderer = HtmlRenderer::with_style(opts.style.clone());
+
+        // Compiled once for the whole site, not once per page: a template's errors
+        // are about the template, and reporting them per page would say the same
+        // thing as many times as the vault has entries.
+        let extra_slots = opts
+            .shell_extension
+            .as_deref()
+            .map(ShellExtension::slots)
+            .unwrap_or_default();
+        let (shell, template_error) = match opts.template.as_deref() {
+            None => (None, None),
             Some(source) => match ShellTemplate::parse_with(source, extra_slots) {
-                Ok(compiled) => Some(compiled),
-                Err(err) => {
+                Ok(compiled) => (Some(compiled), None),
+                Err(err) => (None, Some(err.to_string())),
+            },
+        };
+
+        // Every shell a page named, compiled once per shell — not once per page
+        // that named it. A poster template shared by forty entries is one template,
+        // and a template that will not compile is one report.
+        let mut page_shell_errors: Vec<String> = Vec::new();
+        let mut page_templates: HashMap<String, Option<ShellTemplate>> = HashMap::new();
+        for p in &pages {
+            let Some(key) = p.shell.as_deref() else {
+                continue;
+            };
+            if page_templates.contains_key(key) {
+                continue;
+            }
+            let compiled = match opts.templates.get(key) {
+                None => {
                     page_shell_errors.push(format!(
-                        "the shell {key:?}, which {} asks for, will not compile ({err}) — \
-                         it is rendered in the site's own shell",
+                        "{} asks for the shell {key:?}, which this site does not carry — \
+                     it is rendered in the site's own shell",
                         p.source_path.display()
                     ));
                     None
                 }
-            },
-        };
-        page_templates.insert(key, compiled);
+                Some(source) => match ShellTemplate::parse_with(source, extra_slots) {
+                    Ok(compiled) => Some(compiled),
+                    Err(err) => {
+                        page_shell_errors.push(format!(
+                            "the shell {key:?}, which {} asks for, will not compile ({err}) — \
+                         it is rendered in the site's own shell",
+                            p.source_path.display()
+                        ));
+                        None
+                    }
+                },
+            };
+            page_templates.insert(key.to_string(), compiled);
+        }
+
+        // The front door says an authored front page's title. A generated front
+        // page is named after the site already.
+        let front_title = pages
+            .iter()
+            .find(|p| p.is_root)
+            .filter(|_| !synthesized)
+            .map(|p| p.title.clone())
+            .unwrap_or_else(|| site_title.clone());
+        let by_dest = pages
+            .iter()
+            .enumerate()
+            .map(|(i, p)| (p.dest_filename.clone(), i))
+            .collect();
+
+        Self {
+            opts,
+            #[cfg(feature = "syntax-highlighting")]
+            syntaxes,
+            pages,
+            synthesized,
+            prepared,
+            by_dest,
+            site_title,
+            front_title,
+            nav_tree,
+            order,
+            shell,
+            renderer,
+            page_shells: page_templates,
+            template_error,
+            page_shell_errors,
+        }
     }
 
-    let base_url = opts.base_url.as_deref().unwrap_or("");
-    let writes_feeds = opts.generate_feeds && !base_url.is_empty();
+    /// Give a source its body, or a newer one: `markdown` is the whole source,
+    /// as [`SourceDoc::markdown`] is. `false` when the site has no source at
+    /// `path`.
+    ///
+    /// Only the body is taken. The site was worked out from the metadata it was
+    /// prepared with, so a source whose metadata changed needs a new
+    /// [`PreparedSite`].
+    ///
+    /// A page that shows another in place (`::page{src=…}`) shows the body this
+    /// site holds for it, so a caller completing sources as it goes completes
+    /// both.
+    pub fn set_source(&mut self, path: &str, markdown: &str) -> bool {
+        let key = PathBuf::from(links::sanitize_rel_path(path));
+        let Some(&i) = self.prepared.by_path.get(&key) else {
+            return false;
+        };
+        let parsed = &mut self.prepared.parsed[i];
+        parsed.body = frontmatter::parse_or_empty(markdown)
+            .map_or_else(|_| markdown.to_string(), |file| file.body);
+        let page = &mut self.pages[i + usize::from(self.synthesized)];
+        page.source_markdown = markdown.to_string();
+        (page.layout, page.shell) = frame_of(&page.source_path, parsed);
+        true
+    }
 
-    // An extension reads what a page lists off the pages themselves, so every
-    // page is found by where it lands.
-    let by_dest: HashMap<String, &PublishedPage> =
-        pages.iter().map(|p| (p.dest_filename.clone(), p)).collect();
-    // The front door says an authored front page's title. A generated front
-    // page is named after the site already.
-    let front_title = pages
-        .iter()
-        .find(|p| p.is_root)
-        .filter(|_| !synthesized)
-        .map(|p| p.title.clone())
-        .unwrap_or_else(|| site_title.clone());
+    /// Draw the page published at `dest`, such as `subdir/child.html` — a
+    /// synthesized front page included, at `index.html`. `None` when the site
+    /// has no such page.
+    ///
+    /// [`SiteOptions::draw`] is not consulted: the page to draw is the one
+    /// named.
+    pub fn draw(&self, dest: &str) -> Option<DrawnPage> {
+        let &i = self.by_dest.get(dest)?;
+        let mut page = self.pages[i].clone();
+        let (values, mut template_errors) = match self.source_index(i) {
+            Some(source) => self.bodies().draw(source).fill(&mut page),
+            None => Default::default(),
+        };
+        let by_dest = self
+            .pages
+            .iter()
+            .enumerate()
+            .map(|(at, p)| (p.dest_filename.clone(), if at == i { &page } else { p }))
+            .collect();
+        let (page, frame_errors) = self.draw_page(i, &page, &values, &by_dest);
+        template_errors.extend(frame_errors);
+        Some(DrawnPage {
+            page,
+            template_errors,
+        })
+    }
 
-    let mut out_pages = Vec::with_capacity(pages.len());
-    for (i, p) in pages.iter().enumerate() {
-        let source = i
-            .checked_sub(usize::from(synthesized))
-            .map(|source_index| &sources[source_index]);
-        if !source.map_or(opts.draw.is_none(), |s| drawn(opts, s)) {
-            out_pages.push(RenderedPage {
-                dest_filename: p.dest_filename.clone(),
-                html: String::new(),
-                id: p.id.clone(),
-                styles: p.styles.clone(),
-                scripts: p.scripts.clone(),
-            });
-            continue;
+    /// Draw the site: every page [`SiteOptions::draw`] asks for, and the files
+    /// beside them.
+    fn render(mut self) -> SiteRender {
+        let asked: Vec<bool> = (0..self.pages.len()).map(|i| self.asked(i)).collect();
+        let bodies = each_index(self.pages.len(), |i| {
+            let source = self.source_index(i).filter(|_| asked[i])?;
+            Some(self.bodies().draw(source))
+        });
+        let mut body_template_errors = Vec::new();
+        let mut values = Vec::with_capacity(self.pages.len());
+        for (page, body) in self.pages.iter_mut().zip(bodies) {
+            let (page_values, reports) = body.map(|body| body.fill(page)).unwrap_or_default();
+            values.push(page_values);
+            body_template_errors.extend(reports);
         }
-        let nav = nav_for_page(&nav_tree, &p.dest_filename, &pages);
+
+        let by_dest: HashMap<String, &PublishedPage> = self
+            .pages
+            .iter()
+            .map(|p| (p.dest_filename.clone(), p))
+            .collect();
+        let drawn = each_index(self.pages.len(), |i| {
+            let page = &self.pages[i];
+            if asked[i] {
+                self.draw_page(i, page, &values[i], &by_dest)
+            } else {
+                (rendered(page, String::new()), Vec::new())
+            }
+        });
+        let mut out_pages = Vec::with_capacity(drawn.len());
+        for (page, reports) in drawn {
+            out_pages.push(page);
+            body_template_errors.extend(reports);
+        }
+
+        SiteRender {
+            pages: out_pages,
+            assets: self.assets(),
+            #[cfg(feature = "syntax-highlighting")]
+            syntax_errors: self.syntaxes.warnings().to_vec(),
+            #[cfg(not(feature = "syntax-highlighting"))]
+            syntax_errors: Vec::new(),
+            template_error: self.template_error,
+            page_shell_errors: self.page_shell_errors,
+            body_template_errors,
+        }
+    }
+
+    /// Whether [`SiteOptions::draw`] asks for page `i`.
+    fn asked(&self, i: usize) -> bool {
+        self.opts.draw.as_ref().is_none_or(|draw| {
+            self.source_index(i).is_some()
+                && draw.contains(self.pages[i].source_path.to_string_lossy().as_ref())
+        })
+    }
+
+    /// The source page `i` is drawn from: `None` for a synthesized front page.
+    fn source_index(&self, i: usize) -> Option<usize> {
+        i.checked_sub(usize::from(self.synthesized))
+    }
+
+    fn bodies(&self) -> Bodies<'_> {
+        Bodies {
+            pages: &self.pages[usize::from(self.synthesized)..],
+            opts: &self.opts,
+            prepared: &self.prepared,
+            order: &self.order,
+            #[cfg(feature = "syntax-highlighting")]
+            syntaxes: self.syntaxes.get(),
+        }
+    }
+
+    fn base_url(&self) -> &str {
+        self.opts.base_url.as_deref().unwrap_or("")
+    }
+
+    fn writes_feeds(&self) -> bool {
+        self.opts.generate_feeds && !self.base_url().is_empty()
+    }
+
+    /// Put page `i`, its body drawn, in its frame. `values` is its own half of
+    /// the template context, and `by_dest` every page by where it lands, which
+    /// is how an extension reads what a page lists off the pages themselves.
+    fn draw_page(
+        &self,
+        i: usize,
+        p: &PublishedPage,
+        values: &serde_json::Map<String, JsonValue>,
+        by_dest: &HashMap<String, &PublishedPage>,
+    ) -> (RenderedPage, Vec<String>) {
+        let opts = self.opts.as_ref();
+        let base_url = self.base_url();
+        let generated = self.source_index(i).is_none();
+        let nav = nav_for_page(&self.nav_tree, &p.dest_filename, &self.pages);
         // The site's header and footer, rendered *for this page*: against its
         // context, at its depth. A synthesized front page has no context of
         // its own to render them against, so it takes them against the site's
         // alone.
-        let values = i
-            .checked_sub(usize::from(synthesized))
-            .and_then(|source_index| prepared.values.get(source_index));
-        let empty = serde_json::Map::new();
-        let context = template::Context::new(&prepared.collected.context, values.unwrap_or(&empty));
+        let context = template::Context::new(&self.prepared.collected.context, values);
+        let mut reports = Vec::new();
         let mut frame = |doc: Option<&FrameDoc>, what: &str| {
             doc.map(|doc| {
                 render_frame_doc(
@@ -1229,10 +1440,10 @@ pub fn render_site(sources: &[SourceDoc], opts: &SiteOptions) -> SiteRender {
                     p,
                     context,
                     opts,
-                    &prepared.path_to_filename,
+                    &self.prepared.path_to_filename,
                     #[cfg(feature = "syntax-highlighting")]
-                    syntaxes.get(),
-                    &mut body_template_errors,
+                    self.syntaxes.get(),
+                    &mut reports,
                 )
             })
             .unwrap_or_default()
@@ -1240,7 +1451,7 @@ pub fn render_site(sources: &[SourceDoc], opts: &SiteOptions) -> SiteRender {
         let site_header = frame(opts.header.as_ref(), "header");
         let site_footer = frame(opts.footer.as_ref(), "footer");
         let seo = if opts.generate_seo {
-            page::generate_seo_meta(p, &site_title, base_url)
+            page::generate_seo_meta(p, &self.site_title, base_url)
         } else {
             String::new()
         };
@@ -1257,7 +1468,8 @@ pub fn render_site(sources: &[SourceDoc], opts: &SiteOptions) -> SiteRender {
         // What this page's declared relations point at, for whatever reads
         // the page rather than its body: the same edges a template reads as
         // `relations`, already narrowed to what this site publishes.
-        let relation_links = prepared
+        let relation_links = self
+            .prepared
             .collected
             .relations
             .get(&PathBuf::from(links::sanitize_rel_path(
@@ -1274,7 +1486,7 @@ pub fn render_site(sources: &[SourceDoc], opts: &SiteOptions) -> SiteRender {
         // Advertised on exactly the condition the files are written under
         // below, so a render with no base URL never puts a
         // `<link rel="alternate">` on a page pointing at a `feed.xml` it skips.
-        let feeds = if writes_feeds {
+        let feeds = if self.writes_feeds() {
             page::generate_feed_link_tags(&links::root_prefix(&p.dest_filename))
         } else {
             String::new()
@@ -1285,13 +1497,13 @@ pub fn render_site(sources: &[SourceDoc], opts: &SiteOptions) -> SiteRender {
         let shell = p
             .shell
             .as_deref()
-            .and_then(|key| page_templates.get(key))
+            .and_then(|key| self.page_shells.get(key))
             .and_then(Option::as_ref)
-            .or(template.as_ref());
-        let html = renderer.render_page_in_site(
+            .or(self.shell.as_ref());
+        let html = self.renderer.render_page_in_site(
             p,
             &PageContext {
-                site_title: &site_title,
+                site_title: &self.site_title,
                 nav: &nav,
                 seo_meta: &seo,
                 identity_meta: &identity,
@@ -1306,70 +1518,95 @@ pub fn render_site(sources: &[SourceDoc], opts: &SiteOptions) -> SiteRender {
                 site_header: &site_header,
                 site_footer: &site_footer,
                 extension: opts.shell_extension.as_deref(),
-                pages: &by_dest,
-                front_title: &front_title,
+                pages: by_dest,
+                front_title: &self.front_title,
                 // A generated front page under containment is a list of the
                 // pages the nav holds; grouped, its body is the grouping.
-                generated_listing: synthesized
-                    && i == 0
+                generated_listing: generated
                     && matches!(opts.arrangement, Arrangement::Containment),
             },
         );
-        out_pages.push(RenderedPage {
-            dest_filename: p.dest_filename.clone(),
-            html,
-            id: p.id.clone(),
-            styles: p.styles.clone(),
-            scripts: p.scripts.clone(),
-        });
+        (rendered(p, html), reports)
     }
 
-    // Static assets (style.css + favicon) always; supplementary files need a base URL.
-    let mut assets = renderer.static_assets();
-    if !base_url.is_empty() {
-        if opts.generate_seo {
-            assets.push((
-                "sitemap.xml".to_string(),
-                page::generate_sitemap(&pages, base_url).into_bytes(),
-            ));
-            assets.push((
-                "robots.txt".to_string(),
-                page::generate_robots_txt(base_url, true).into_bytes(),
-            ));
+    /// The files beside the pages.
+    fn assets(&self) -> Vec<(String, Vec<u8>)> {
+        let (opts, pages, base_url) = (self.opts.as_ref(), &self.pages, self.base_url());
+        // Static assets (style.css + favicon) always; supplementary files need a base URL.
+        let mut assets = self.renderer.static_assets();
+        if !base_url.is_empty() {
+            if opts.generate_seo {
+                assets.push((
+                    "sitemap.xml".to_string(),
+                    page::generate_sitemap(pages, base_url).into_bytes(),
+                ));
+                assets.push((
+                    "robots.txt".to_string(),
+                    page::generate_robots_txt(base_url, true).into_bytes(),
+                ));
+            }
+            // Every body is in a feed, and a partial draw rendered only some.
+            if self.writes_feeds() && opts.draw.is_none() {
+                let root = pages.iter().find(|p| p.is_root);
+                let desc = root.and_then(|r| r.description.as_deref()).unwrap_or("");
+                let author = root.and_then(|r| r.author.as_deref()).unwrap_or("");
+                assets.push((
+                    "feed.xml".to_string(),
+                    page::generate_atom_feed(pages, &self.site_title, base_url, desc, author)
+                        .into_bytes(),
+                ));
+                assets.push((
+                    "rss.xml".to_string(),
+                    page::generate_rss_feed(pages, &self.site_title, base_url, desc, author)
+                        .into_bytes(),
+                ));
+            }
         }
-        // Every body is in a feed, and a partial draw rendered only some.
-        if writes_feeds && opts.draw.is_none() {
-            let root = pages.iter().find(|p| p.is_root);
-            let desc = root.and_then(|r| r.description.as_deref()).unwrap_or("");
-            let author = root.and_then(|r| r.author.as_deref()).unwrap_or("");
-            assets.push((
-                "feed.xml".to_string(),
-                page::generate_atom_feed(&pages, &site_title, base_url, desc, author).into_bytes(),
-            ));
-            assets.push((
-                "rss.xml".to_string(),
-                page::generate_rss_feed(&pages, &site_title, base_url, desc, author).into_bytes(),
-            ));
-        }
-    }
 
-    SiteRender {
-        pages: out_pages,
-        assets,
-        template_error,
-        page_shell_errors,
-        #[cfg(feature = "syntax-highlighting")]
-        syntax_errors: syntaxes.warnings().to_vec(),
-        #[cfg(not(feature = "syntax-highlighting"))]
-        syntax_errors: Vec::new(),
-        body_template_errors,
+        assets
+    }
+}
+
+/// `page` as a render hands it back, drawn as `html`.
+fn rendered(page: &PublishedPage, html: String) -> RenderedPage {
+    RenderedPage {
+        dest_filename: page.dest_filename.clone(),
+        html,
+        id: page.id.clone(),
+        styles: page.styles.clone(),
+        scripts: page.scripts.clone(),
     }
 }
 
 // ── Per-page reconstruction ─────────────────────────────────────────────────
 
+/// How a page is framed: its layout, and the shell it asks for by name.
+///
+/// The one part of a skeleton that is read off the body too, since a whole HTML
+/// document frames itself.
+fn frame_of(path: &Path, parsed: &frontmatter::ParsedFile) -> (PageLayout, Option<String>) {
+    let fm = &parsed.frontmatter;
+    let layout = PageLayout::for_document(
+        frontmatter::get_string(fm, "layout"),
+        ContentFormat::from_extension(path).unwrap_or(ContentFormat::Markdown),
+        &parsed.body,
+    );
+    // Only for a page that wears a shell at all: `bare` and `verbatim` are
+    // statements that this page carries its own frame, and recording a
+    // request they cannot act on would report a missing template for a page
+    // that was never going to use one.
+    let shell = match layout {
+        PageLayout::Site => frontmatter::get_string(fm, "shell")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from),
+        PageLayout::Bare | PageLayout::Verbatim => None,
+    };
+    (layout, shell)
+}
+
 /// A page from its metadata alone: everything a [`PublishedPage`] carries
-/// except its body, which [`render_body`] fills once the whole site is known.
+/// except its body, which [`Bodies::draw`] renders once the whole site is known.
 fn page_skeleton(
     s: &SourceDoc,
     parsed: &frontmatter::ParsedFile,
@@ -1410,11 +1647,7 @@ fn page_skeleton(
     let parent_link = frontmatter::get_string(fm, "part_of")
         .and_then(|p| resolve_link(p, &current_path, path_to_filename, title_map, resolver));
 
-    let layout = PageLayout::for_document(
-        frontmatter::get_string(fm, "layout"),
-        ContentFormat::from_extension(&current_path).unwrap_or(ContentFormat::Markdown),
-        &parsed.body,
-    );
+    let (layout, shell) = frame_of(&current_path, parsed);
 
     let nav_order = fm.get("nav_order").and_then(|v| match v {
         YamlValue::Int(i) => Some(*i as i32),
@@ -1495,17 +1728,7 @@ fn page_skeleton(
         scripts,
         layout,
         setting: crate::setting::PageSetting::read(fm),
-        // Only for a page that wears a shell at all: `bare` and `verbatim` are
-        // statements that this page carries its own frame, and recording a
-        // request they cannot act on would report a missing template for a page
-        // that was never going to use one.
-        shell: match layout {
-            PageLayout::Site => frontmatter::get_string(fm, "shell")
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(String::from),
-            PageLayout::Bare | PageLayout::Verbatim => None,
-        },
+        shell,
         // Unlike `shell`, read for every layout that writes a document at all:
         // a `bare` page still gets an `<html lang>` from this crate, and the
         // language it is in is a fact about the document rather than a request
@@ -1548,175 +1771,181 @@ fn color_name(value: &str) -> Option<String> {
     .then(|| name.to_string())
 }
 
-/// Render one source's body into its page: template → twig → heading anchors
-/// → link rewrite. Returns the page's own half of the template context, with
-/// `headings` and its neighbours in it, for whatever renders against the page
-/// next.
-///
-/// `neighbours` is the page before and after this one in the nav's reading
-/// order — `None` at either end, and both `None` for a page the nav does not
-/// hold.
-#[allow(clippy::too_many_arguments)]
-fn render_body(
-    page: &mut PublishedPage,
-    s: &SourceDoc,
-    parsed: &frontmatter::ParsedFile,
-    opts: &SiteOptions,
-    path_to_filename: &HashMap<PathBuf, String>,
-    collected: &Collected,
-    site: &Drawable<'_>,
-    neighbours: (Option<&NavLink>, Option<&NavLink>),
-    #[cfg(feature = "syntax-highlighting")] syntaxes: &crate::syntax::Syntaxes,
-    reports: &mut Vec<String>,
-) -> serde_json::Map<String, JsonValue> {
-    let audience = opts.audience.as_deref();
-    let fm = &parsed.frontmatter;
-    let current_path = Path::new(&s.path);
-    let format = ContentFormat::from_extension(current_path).unwrap_or(ContentFormat::Markdown);
-
-    let mut values = page_context_values(
-        s,
-        fm,
-        collected,
-        &page.contents_links,
-        page.parent_link.as_ref(),
-        audience,
-    );
-    let (prev, next) = neighbours;
-    values.insert(
-        "prev".into(),
-        prev.map(|link| collected.entry_of(link))
-            .unwrap_or(JsonValue::Null),
-    );
-    values.insert(
-        "next".into(),
-        next.map(|link| collected.entry_of(link))
-            .unwrap_or(JsonValue::Null),
-    );
-
-    // A `verbatim` page skips everything: a hand-authored HTML file is a
-    // document someone designed, and rewriting anything inside it is exactly
-    // the kind of help it asked not to be given. Its headings are its own too.
-    if page.layout.is_verbatim() {
-        page.rendered_body = parsed.body.clone();
-        page.markdown_body = parsed.body.clone();
-        values.insert("headings".into(), JsonValue::Array(Vec::new()));
-        return values;
-    }
-
-    // An attachment's body is its payload, and the sidecar wrote no prose to
-    // expand: the page is the embed, and the headings are none. Before the
-    // Markdown pass rather than through it so a title containing `_` or `*`
-    // reaches the `alt` as written.
-    if let Some(payload) = crate::attachment::payload_of(fm) {
-        let (html, markdown) = crate::attachment::render(&page.title, payload);
-        page.rendered_body = html;
-        page.markdown_body = markdown;
-        values.insert("headings".into(), JsonValue::Array(Vec::new()));
-        return values;
-    }
-
-    // A held manifest's files are kept elsewhere: its body says so, and
-    // where its rows are. A page that also has words of its own (an album
-    // written as a page) shows them first, and the collection after them.
-    let held =
-        crate::manifest::held_of(fm, current_path, opts.published_files.as_ref()).map(|held| {
-            let prefix = crate::links::root_prefix(&page.dest_filename);
-            crate::manifest::render_held(&held, &prefix)
-        });
-    let held = match held {
-        Some((html, markdown)) if parsed.body.trim().is_empty() => {
-            page.rendered_body = html;
-            page.markdown_body = markdown;
+impl Bodies<'_> {
+    /// Render the body of source `i`: template → twig → heading anchors → link
+    /// rewrite.
+    fn draw(&self, i: usize) -> DrawnBody {
+        // A page with no outline still has the name, so a template over it is
+        // answered with nothing rather than an error.
+        fn without_headings(
+            html: String,
+            markdown: String,
+            mut values: serde_json::Map<String, JsonValue>,
+        ) -> DrawnBody {
             values.insert("headings".into(), JsonValue::Array(Vec::new()));
-            return values;
+            DrawnBody {
+                html,
+                markdown,
+                values,
+                ..DrawnBody::default()
+            }
         }
-        held => held,
-    };
 
-    // A manifest node's body is the files it covers, on the same terms. (A
-    // held one lists none, and was drawn above.)
-    if held.is_none()
-        && let Some(rows) =
-            crate::manifest::rows_of(fm, current_path, opts.published_files.as_ref())
-    {
-        let prefix = crate::links::root_prefix(&page.dest_filename);
-        let (html, markdown) = crate::manifest::render(&rows, &prefix);
-        page.rendered_body = html;
-        page.markdown_body = markdown;
+        let Self {
+            opts,
+            prepared,
+            #[cfg(feature = "syntax-highlighting")]
+            syntaxes,
+            ..
+        } = *self;
+        let (page, parsed) = (&self.pages[i], &prepared.parsed[i]);
+        let (collected, path_to_filename) = (&prepared.collected, &prepared.path_to_filename);
+        let mut reports = Vec::new();
+        let audience = opts.audience.as_deref();
+        let fm = &parsed.frontmatter;
+        let current_path = page.source_path.as_path();
+        let format = ContentFormat::from_extension(current_path).unwrap_or(ContentFormat::Markdown);
+
+        let mut values = page_context_values(
+            current_path,
+            fm,
+            collected,
+            &page.contents_links,
+            page.parent_link.as_ref(),
+            audience,
+        );
+        let (prev, next) = self.order.neighbours(&page.dest_filename);
+        values.insert(
+            "prev".into(),
+            prev.map(|link| collected.entry_of(link))
+                .unwrap_or(JsonValue::Null),
+        );
+        values.insert(
+            "next".into(),
+            next.map(|link| collected.entry_of(link))
+                .unwrap_or(JsonValue::Null),
+        );
+
+        // A `verbatim` page skips everything: a hand-authored HTML file is a
+        // document someone designed, and rewriting anything inside it is exactly
+        // the kind of help it asked not to be given. Its headings are its own too.
+        if page.layout.is_verbatim() {
+            return without_headings(parsed.body.clone(), parsed.body.clone(), values);
+        }
+
+        // An attachment's body is its payload, and the sidecar wrote no prose to
+        // expand: the page is the embed, and the headings are none. Before the
+        // Markdown pass rather than through it so a title containing `_` or `*`
+        // reaches the `alt` as written.
+        if let Some(payload) = crate::attachment::payload_of(fm) {
+            let (html, markdown) = crate::attachment::render(&page.title, payload);
+            return without_headings(html, markdown, values);
+        }
+
+        // A held manifest's files are kept elsewhere: its body says so, and
+        // where its rows are. A page that also has words of its own (an album
+        // written as a page) shows them first, and the collection after them.
+        let held =
+            crate::manifest::held_of(fm, current_path, opts.published_files.as_ref()).map(|held| {
+                let prefix = crate::links::root_prefix(&page.dest_filename);
+                crate::manifest::render_held(&held, &prefix)
+            });
+        let held = match held {
+            Some((html, markdown)) if parsed.body.trim().is_empty() => {
+                return without_headings(html, markdown, values);
+            }
+            held => held,
+        };
+
+        // A manifest node's body is the files it covers, on the same terms. (A
+        // held one lists none, and was drawn above.)
+        if held.is_none()
+            && let Some(rows) =
+                crate::manifest::rows_of(fm, current_path, opts.published_files.as_ref())
+        {
+            let prefix = crate::links::root_prefix(&page.dest_filename);
+            let (html, markdown) = crate::manifest::render(&rows, &prefix);
+            return without_headings(html, markdown, values);
+        }
+
+        // Always present so `:::each{of=headings}` over a page with none produces
+        // nothing rather than an error — and a body that *names* it is expanded
+        // twice below, because a page's headings are not known until its template
+        // has run: a template that generates its headings still gets them listed.
         values.insert("headings".into(), JsonValue::Array(Vec::new()));
-        return values;
-    }
-
-    // Always present so `:::each{of=headings}` over a page with none produces
-    // nothing rather than an error — and a body that *names* it is expanded
-    // twice below, because a page's headings are not known until its template
-    // has run: a template that generates its headings still gets them listed.
-    values.insert("headings".into(), JsonValue::Array(Vec::new()));
-    // A node the body draws in place (`::album{src=…}`) stands as a marker
-    // through the render, and is drawn once the page's own links are
-    // rewritten — see [`embed`].
-    let (marked, embeds) = embed::mark(&parsed.body, format, current_path);
-    let (expanded, html, headings) = render_source_body(
-        &marked,
-        format,
-        template::Context::new(&collected.context, &values),
-        audience,
-        current_path,
-        reports,
-        #[cfg(feature = "syntax-highlighting")]
-        syntaxes,
-    );
-    values.insert("headings".into(), headings_value(&headings));
-    let (expanded, html, headings) = if !headings.is_empty() && parsed.body.contains("headings") {
-        render_source_body(
+        // A node the body draws in place (`::album{src=…}`) stands as a marker
+        // through the render, and is drawn once the page's own links are
+        // rewritten — see [`embed`].
+        let (marked, embeds) = embed::mark(&parsed.body, format, current_path);
+        let (expanded, html, headings) = render_source_body(
             &marked,
             format,
             template::Context::new(&collected.context, &values),
             audience,
             current_path,
-            // The first pass already said what there was to say.
-            &mut Vec::new(),
+            &mut reports,
             #[cfg(feature = "syntax-highlighting")]
             syntaxes,
-        )
-    } else {
-        (expanded, html, headings)
-    };
+        );
+        values.insert("headings".into(), headings_value(&headings));
+        let (expanded, html, headings) = if !headings.is_empty() && parsed.body.contains("headings")
+        {
+            render_source_body(
+                &marked,
+                format,
+                template::Context::new(&collected.context, &values),
+                audience,
+                current_path,
+                // The first pass already said what there was to say.
+                &mut Vec::new(),
+                #[cfg(feature = "syntax-highlighting")]
+                syntaxes,
+            )
+        } else {
+            (expanded, html, headings)
+        };
 
-    // Rewrite internal document links last, so a heading anchor's own `#id`
-    // is not a link this pass would try to resolve. The empty workspace dir
-    // means canonical paths are used directly as `path_to_filename` keys.
-    page.rendered_body = links::transform_links_with_files(
-        &html,
-        current_path,
-        path_to_filename,
-        Path::new(""),
-        &page.dest_filename,
-        opts.published_files.as_ref(),
-    );
-    if !embeds.is_empty() {
-        page.rendered_body = embed::fill(&page.rendered_body, embeds.len(), |n| {
-            site.draw(&embeds[n], &page.dest_filename, opts, true)
-        });
+        // Rewrite internal document links last, so a heading anchor's own `#id`
+        // is not a link this pass would try to resolve. The empty workspace dir
+        // means canonical paths are used directly as `path_to_filename` keys.
+        let mut html = links::transform_links_with_files(
+            &html,
+            current_path,
+            path_to_filename,
+            Path::new(""),
+            &page.dest_filename,
+            opts.published_files.as_ref(),
+        );
+        if !embeds.is_empty() {
+            let site = Drawable {
+                pages: self.pages,
+                prepared,
+            };
+            html = embed::fill(&html, embeds.len(), |n| {
+                site.draw(&embeds[n], &page.dest_filename, opts, true)
+            });
+        }
+        let mut markdown = expanded;
+        if let Some((held_html, held_markdown)) = held {
+            html.push_str(&held_html);
+            markdown.push('\n');
+            markdown.push_str(&held_markdown);
+        }
+        DrawnBody {
+            html,
+            markdown,
+            headings,
+            values,
+            reports,
+        }
     }
-    page.markdown_body = expanded;
-    page.headings = headings;
-    if let Some((html, markdown)) = held {
-        page.rendered_body.push_str(&html);
-        page.markdown_body.push('\n');
-        page.markdown_body.push_str(&markdown);
-    }
-    values
 }
 
 /// What a page may draw in place: the site's own sources, which are only what
 /// its gate admitted. See [`embed`].
 struct Drawable<'a> {
-    sources: &'a [SourceDoc],
-    parsed: &'a [frontmatter::ParsedFile],
-    by_path: &'a HashMap<PathBuf, usize>,
-    path_to_filename: &'a HashMap<PathBuf, String>,
+    pages: &'a [PublishedPage],
+    prepared: &'a Prepared,
 }
 
 impl Drawable<'_> {
@@ -1735,11 +1964,11 @@ impl Drawable<'_> {
         pages: bool,
     ) -> Option<String> {
         let key = PathBuf::from(links::sanitize_rel_path(&found.target.to_string_lossy()));
-        let &i = self.by_path.get(&key)?;
-        let fm = &self.parsed[i].frontmatter;
-        let path = Path::new(&self.sources[i].path);
+        let &i = self.prepared.by_path.get(&key)?;
+        let fm = &self.prepared.parsed[i].frontmatter;
+        let path = self.pages[i].source_path.as_path();
         let prefix = links::root_prefix(dest);
-        let href = format!("{prefix}{}", self.path_to_filename.get(&key)?);
+        let href = format!("{prefix}{}", self.prepared.path_to_filename.get(&key)?);
         let title = frontmatter::get_string(fm, "title")
             .map(str::to_string)
             .unwrap_or_else(|| {
@@ -1775,12 +2004,12 @@ impl Drawable<'_> {
                     return None;
                 }
                 let format = ContentFormat::from_extension(path).unwrap_or(ContentFormat::Markdown);
-                let (marked, inner) = embed::mark(&self.parsed[i].body, format, path);
+                let (marked, inner) = embed::mark(&self.prepared.parsed[i].body, format, path);
                 let html = body::render_body(&marked, format);
                 let html = links::transform_links_with_files(
                     &html,
                     path,
-                    self.path_to_filename,
+                    &self.prepared.path_to_filename,
                     Path::new(""),
                     dest,
                     opts.published_files.as_ref(),
@@ -2481,6 +2710,117 @@ mod tests {
                 assert!(p.html.is_empty(), "{} was drawn", p.dest_filename);
             }
         }
+    }
+
+    /// A site whose pages reach into each other every way a body can: a link, a
+    /// page shown in place, a listing, a header and a shell of the page's own.
+    fn woven() -> (Vec<SourceDoc>, SiteOptions) {
+        let sources = vec![
+            src(
+                "a.md",
+                "---\ntitle: A\nid: aaa\ncontents:\n  - sub/b.md\n---\n# One\n\nSee [B](sub/b.md).\n\n::page{src=\"sub/b.md\"}\n",
+                false,
+            ),
+            linked(
+                "sub/b.md",
+                "---\ntitle: B\npart_of: ../a.md\nshell: poster\n---\nThe second page.\n\n:::each{of=entries as=entry}\n- :val[entry.title]\n:::\n",
+                &["a.md"],
+            ),
+            src(
+                "c.html",
+                "<!doctype html><html><body>Mine</body></html>",
+                false,
+            ),
+        ];
+        let opts = SiteOptions {
+            site_title: Some("Woven".into()),
+            base_url: Some("https://ex.com".into()),
+            header: Some(FrameDoc {
+                path: "header.md".into(),
+                source: "The header of :val[title].".into(),
+            }),
+            templates: IndexMap::from([(
+                "poster".to_string(),
+                "<!doctype html><html><head>{{{head}}}</head><body class=\"poster\">{{{content}}}</body></html>"
+                    .to_string(),
+            )]),
+            ..SiteOptions::default()
+        };
+        (sources, opts)
+    }
+
+    /// A reader's site is prepared from metadata and completed as pages are
+    /// opened, and each page is still the one the whole render writes — the
+    /// synthesized front page too, which has no source to complete.
+    #[test]
+    fn a_page_of_a_site_prepared_from_metadata_is_the_page_drawn_with_the_site() {
+        let (sources, opts) = woven();
+        let whole = render_site(&sources, &opts);
+        assert!(
+            whole.page_shell_errors.is_empty(),
+            "{:?}",
+            whole.page_shell_errors
+        );
+        assert!(whole.template_error.is_none());
+
+        let heads: Vec<SourceDoc> = sources
+            .iter()
+            .map(|s| SourceDoc {
+                path: s.path.clone(),
+                markdown: s
+                    .markdown
+                    .match_indices("---\n")
+                    .nth(1)
+                    .map_or(String::new(), |(at, _)| s.markdown[..at + 4].to_string()),
+                is_root: s.is_root,
+                inbound: s.inbound.clone(),
+                outbound: s.outbound.clone(),
+            })
+            .collect();
+        let mut site = PreparedSite::new(&heads, Cow::Owned(opts));
+        for s in &sources {
+            assert!(site.set_source(&s.path, &s.markdown));
+        }
+
+        assert_eq!(
+            whole.pages.len(),
+            sources.len() + 1,
+            "a front page was made"
+        );
+        for page in &whole.pages {
+            let drawn = site.draw(&page.dest_filename).expect(&page.dest_filename);
+            assert_eq!(drawn.page.html, page.html, "{}", page.dest_filename);
+            assert_eq!(drawn.page.id, page.id);
+            assert_eq!(drawn.template_errors, Vec::<String>::new());
+        }
+        let html = |dest: &str| site.draw(dest).unwrap().page.html;
+        assert!(html("a.html").contains("The second page."));
+        assert!(html("sub/b.html").contains("class=\"poster\""));
+        assert!(html("c.html").ends_with("Mine</body></html>"));
+    }
+
+    #[test]
+    fn a_prepared_site_has_only_its_own_pages() {
+        let (sources, opts) = woven();
+        let mut site = PreparedSite::new(&sources, Cow::Borrowed(&opts));
+        assert!(site.draw("nowhere.html").is_none());
+        assert!(!site.set_source("nowhere.md", "Nothing."));
+    }
+
+    /// A template that will not expand is reported by the page it is in, drawn
+    /// alone as it is drawn with the site.
+    #[test]
+    fn a_page_drawn_alone_reports_its_own_template_errors() {
+        let sources = [
+            src("index.md", "---\ntitle: Home\n---\nFine.", true),
+            src("a.md", "---\ntitle: A\n---\n{{ title }}", false),
+        ];
+        let opts = SiteOptions::default();
+        let whole = render_site(&sources, &opts).body_template_errors;
+        assert!(!whole.is_empty());
+        let site = PreparedSite::new(&sources, Cow::Borrowed(&opts));
+        assert_eq!(site.draw("a.html").unwrap().template_errors, whole);
+        assert!(site.draw("index.html").unwrap().template_errors.is_empty());
     }
 
     #[test]

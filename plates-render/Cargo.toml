@@ -34,6 +34,11 @@ templating = ["dep:serde_json", "dep:indexmap"]
 # markdown/HTML/nav should not carry.
 syntax-highlighting = ["dep:syntect", "dep:two-face"]
 
+# Draws a site's pages on every core. Off by default: the consumer chooses
+# whether rayon's thread pool joins its process. On wasm, which has no threads
+# to use, the feature is accepted and compiles to the sequential path.
+parallel = ["dep:rayon"]
+
 [dependencies]
 prov = { workspace = true }
 fig = { workspace = true }
@@ -69,3 +74,6 @@ syntect = { version = "5.3", default-features = false, features = [
 two-face = { version = "0.5", default-features = false, features = [
     "syntect-fancy",
 ], optional = true }
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+rayon = { version = "1", optional = true }
